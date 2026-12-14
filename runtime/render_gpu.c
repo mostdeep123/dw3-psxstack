@@ -48,6 +48,7 @@
 #include <string.h>
 
 #include "port_harness.h"
+#include "psxstack/port_runtime.h"
 #include "psyq_internal.h"
 #include "render_gpu.h"
 #include "render_gpu_internal.h"
@@ -155,9 +156,11 @@ static struct {
     SDL_GPUTextureFormat swap_format;      /* the swapchain's (SDR: B8G8R8A8 or R8G8B8A8 UNORM) */
     int dxil;                              /* the device takes DXIL, not SPIR-V (D3D12) */
     SDL_GPUShader *vert, *frag, *frag_vram, *overlay_frag;
+    SDL_GPUShader *ghost_vert, *ghost_frag;
     SDL_GPUGraphicsPipeline *pipe_swap, *pipe_vram_swap; /* the presents into the swapchain's format */
     SDL_GPUGraphicsPipeline *pipe_off, *pipe_vram_off;   /* into B8G8R8A8_UNORM (the readback target) */
     SDL_GPUGraphicsPipeline *pipe_overlay_off, *pipe_overlay_swap;
+    SDL_GPUGraphicsPipeline *pipe_ghost_off, *pipe_ghost_swap;
     SDL_GPUSampler *sampler;               /* bound with the textures (the shaders read them with Load) */
     SDL_GPUSampler *sampler_linear;        /* a texture pack's replacements, filtered (render_gpu_packs.c) */
     SDL_GPUTexture *no_replacement;        /* bound in the replacement's slot while none is */
@@ -165,6 +168,13 @@ static struct {
     SDL_GPUTransferBuffer *upload;         /* its pixels on the way */
     SDL_GPUTexture *overlay_tex;
     SDL_GPUTransferBuffer *overlay_upload;
+    SDL_GPUTexture *ghost_textures[5];
+    SDL_GPUTransferBuffer *ghost_uploads[5];
+    int ghost_width[5], ghost_height[5];
+    int ghost_x[5], ghost_y[5];
+    int ghost_active[5];
+    u8 *ghost_pixels[5];
+    size_t ghost_capacity[5];
     u32 *overlay_buf;
     int overlay_w, overlay_h;
     SDL_GPUTexture *target;                /* the readback's offscreen target and its download buffer */
@@ -1037,9 +1047,11 @@ static void render_release(void) {
         SDL_GPUTransferBuffer *buffers[] = { r.download, r.upload, r.overlay_upload, r.staging_buf, r.vram_download,
                                              r.mesh_vbuf_upload };
         SDL_GPUGraphicsPipeline *pipes[] = { r.pipe_off, r.pipe_swap, r.pipe_vram_off, r.pipe_vram_swap,
-                                             r.pipe_overlay_off, r.pipe_overlay_swap, r.pipe_raster, r.pipe_mesh3d,
+                                             r.pipe_overlay_off, r.pipe_overlay_swap, r.pipe_ghost_off,
+                                             r.pipe_raster, r.pipe_mesh3d,
                                              r.pipe_blend[0], r.pipe_blend[1], r.pipe_blend[2], r.pipe_blend[3] };
-        SDL_GPUShader *shaders[] = { r.frag, r.vert, r.frag_vram, r.overlay_frag, r.raster_vert, r.raster_frag,
+        SDL_GPUShader *shaders[] = { r.frag, r.vert, r.frag_vram, r.overlay_frag,
+                                     r.ghost_vert, r.ghost_frag, r.raster_vert, r.raster_frag,
                                      r.mesh_vert, r.mesh_frag };
         size_t i;
         for (i = 0; i < GPU_MESH_MAX_TEX; i++) {
@@ -1064,6 +1076,14 @@ static void render_release(void) {
                 SDL_ReleaseGPUTransferBuffer(r.device, buffers[i]);
             }
         }
+        for (i = 0; i < 5; i++) {
+            if (r.ghost_textures[i] != NULL) {
+                SDL_ReleaseGPUTexture(r.device, r.ghost_textures[i]);
+            }
+            if (r.ghost_uploads[i] != NULL) {
+                SDL_ReleaseGPUTransferBuffer(r.device, r.ghost_uploads[i]);
+            }
+        }
         if (r.sampler != NULL) {
             SDL_ReleaseGPUSampler(r.device, r.sampler);
         }
@@ -1075,6 +1095,9 @@ static void render_release(void) {
             if (pipes[i] != NULL) {
                 SDL_ReleaseGPUGraphicsPipeline(r.device, pipes[i]);
             }
+        }
+        if (r.pipe_ghost_swap != NULL && r.pipe_ghost_swap != r.pipe_ghost_off) {
+            SDL_ReleaseGPUGraphicsPipeline(r.device, r.pipe_ghost_swap);
         }
         for (i = 0; i < SDL_arraysize(shaders); i++) {
             if (shaders[i] != NULL) {
@@ -1089,6 +1112,12 @@ static void render_release(void) {
     free(r.recs);
     free(r.staging);
     free(r.overlay_buf);
+    {
+        int i;
+        for (i = 0; i < 5; i++) {
+            free(r.ghost_pixels[i]);
+        }
+    }
     memset(&r, 0, sizeof(r));
 }
 
@@ -1254,22 +1283,29 @@ int render_gpu_open(SDL_Window *window, char *why, size_t why_size) {
     r.frag = render_shader(RENDER_SHADER(present_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     r.frag_vram = render_shader(RENDER_SHADER(present_vram_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     r.overlay_frag = render_shader(RENDER_SHADER(overlay_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-    if (r.vert == NULL || r.frag == NULL || r.frag_vram == NULL || r.overlay_frag == NULL) {
+    r.ghost_vert = render_shader(RENDER_SHADER(ghost_vert), SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    r.ghost_frag = render_shader(RENDER_SHADER(ghost_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+    if (r.vert == NULL || r.frag == NULL || r.frag_vram == NULL || r.overlay_frag == NULL ||
+        r.ghost_vert == NULL || r.ghost_frag == NULL) {
         return render_fail(why, why_size, "SDL_CreateGPUShader");
     }
     r.pipe_off = render_pipeline(r.vert, r.frag, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);
     r.pipe_vram_off = render_pipeline(r.vert, r.frag_vram, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);
     r.pipe_overlay_off = render_overlay_pipeline(r.vert, r.overlay_frag, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);
-    if (r.pipe_off == NULL || r.pipe_vram_off == NULL || r.pipe_overlay_off == NULL) {
+    r.pipe_ghost_off = render_overlay_pipeline(r.ghost_vert, r.ghost_frag, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);
+    if (r.pipe_off == NULL || r.pipe_vram_off == NULL || r.pipe_overlay_off == NULL || r.pipe_ghost_off == NULL) {
         return render_fail(why, why_size, "SDL_CreateGPUGraphicsPipeline");
     }
     if (window != NULL && r.swap_format != SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM) {
         r.pipe_swap = render_pipeline(r.vert, r.frag, r.swap_format);
         r.pipe_vram_swap = render_pipeline(r.vert, r.frag_vram, r.swap_format);
         r.pipe_overlay_swap = render_overlay_pipeline(r.vert, r.overlay_frag, r.swap_format);
-        if (r.pipe_swap == NULL || r.pipe_vram_swap == NULL || r.pipe_overlay_swap == NULL) {
+        r.pipe_ghost_swap = render_overlay_pipeline(r.ghost_vert, r.ghost_frag, r.swap_format);
+        if (r.pipe_swap == NULL || r.pipe_vram_swap == NULL || r.pipe_overlay_swap == NULL || r.pipe_ghost_swap == NULL) {
             return render_fail(why, why_size, "SDL_CreateGPUGraphicsPipeline (swapchain)");
         }
+    } else if (window != NULL) {
+        r.pipe_ghost_swap = r.pipe_ghost_off;
     }
     memset(&si, 0, sizeof(si));
     si.min_filter = SDL_GPU_FILTER_NEAREST;
@@ -1289,6 +1325,52 @@ int render_gpu_open(SDL_Window *window, char *why, size_t why_size) {
 
 int render_gpu_active(void) {
     return r.device != NULL;
+}
+
+void render_gpu_ghost_begin(void) {
+    int i;
+    for (i = 0; i < 5; i++) {
+        r.ghost_active[i] = 0;
+    }
+}
+
+void render_gpu_ghost_clear(int slot) {
+    if (slot < 0 || slot >= 5) {
+        return;
+    }
+    r.ghost_active[slot] = 0;
+}
+
+void render_gpu_ghost_set(int slot, const u8 *rgba, int w, int h, int x, int y) {
+    size_t bytes;
+    u8 *pixels;
+
+    if (r.device == NULL || slot < 0 || slot >= 5 || rgba == NULL ||
+        w <= 0 || h <= 0 || w > 512 || h > 512) {
+        return;
+    }
+
+    if ((size_t)w > (size_t)-1 / 4 / (size_t)h) {
+        return;
+    }
+    bytes = (size_t)w * (size_t)h * 4;
+
+    if (bytes > r.ghost_capacity[slot]) {
+        pixels = realloc(r.ghost_pixels[slot], bytes);
+        if (pixels == NULL) {
+            r.ghost_active[slot] = 0;
+            return;
+        }
+        r.ghost_pixels[slot] = pixels;
+        r.ghost_capacity[slot] = bytes;
+    }
+
+    memcpy(r.ghost_pixels[slot], rgba, bytes);
+    r.ghost_width[slot] = w;
+    r.ghost_height[slot] = h;
+    r.ghost_x[slot] = x;
+    r.ghost_y[slot] = y;
+    r.ghost_active[slot] = 1;
 }
 
 const char *render_gpu_describe(void) {
@@ -1984,6 +2066,162 @@ static int render_source(SDL_GPUCommandBuffer *cb, const u32 *pixels, int w, int
     return render_upload(cb, pixels, w, h);
 }
 
+
+static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swap, Uint32 sw, Uint32 sh,
+                                  const int *rect, int game_w, int game_h) {
+    int i, uploaded[5] = {0};
+    SDL_GPUGraphicsPipeline *pipe;
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *pass;
+    SDL_Rect scissor;
+
+    if (game_w <= 0 || game_h <= 0 || rect[2] <= 0 || rect[3] <= 0) {
+        return;
+    }
+
+    pipe = r.pipe_ghost_swap ? r.pipe_ghost_swap : r.pipe_ghost_off;
+    if (pipe == NULL || r.sampler == NULL) {
+        return;
+    }
+
+    for (i = 0; i < 5; i++) {
+        SDL_GPUTextureTransferInfo src;
+        SDL_GPUTextureRegion dst;
+        SDL_GPUCopyPass *copy;
+        void *mapped;
+        size_t bytes;
+        int gw, gh;
+
+        if (!r.ghost_active[i] || r.ghost_pixels[i] == NULL) {
+            continue;
+        }
+
+        gw = r.ghost_width[i];
+        gh = r.ghost_height[i];
+        if (gw <= 0 || gh <= 0 || gw > 512 || gh > 512) {
+            continue;
+        }
+
+        if (r.ghost_textures[i] == NULL) {
+            r.ghost_textures[i] = render_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 512, 512,
+                                                  SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        }
+        if (r.ghost_uploads[i] == NULL) {
+            r.ghost_uploads[i] = render_buffer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 512u * 512u * 4u);
+        }
+        if (r.ghost_textures[i] == NULL || r.ghost_uploads[i] == NULL) {
+            port_log("ghost GPU resource failed: slot=%d texture=%p upload=%p error=%s",
+                     i, (void *)r.ghost_textures[i], (void *)r.ghost_uploads[i],
+                     SDL_GetError());
+            continue;
+        }
+
+        bytes = (size_t)gw * (size_t)gh * 4u;
+        mapped = SDL_MapGPUTransferBuffer(r.device, r.ghost_uploads[i], true);
+        if (mapped == NULL) {
+            port_log("ghost GPU map failed: slot=%d error=%s", i, SDL_GetError());
+            continue;
+        }
+        memcpy(mapped, r.ghost_pixels[i], bytes);
+        SDL_UnmapGPUTransferBuffer(r.device, r.ghost_uploads[i]);
+
+        memset(&src, 0, sizeof(src));
+        src.transfer_buffer = r.ghost_uploads[i];
+        src.pixels_per_row = (Uint32)gw;
+        src.rows_per_layer = (Uint32)gh;
+
+        memset(&dst, 0, sizeof(dst));
+        dst.texture = r.ghost_textures[i];
+        dst.w = (Uint32)gw;
+        dst.h = (Uint32)gh;
+        dst.d = 1;
+
+        copy = SDL_BeginGPUCopyPass(cb);
+        if (copy == NULL) {
+            port_log("ghost GPU copy pass failed: slot=%d error=%s", i, SDL_GetError());
+            continue;
+        }
+        SDL_UploadToGPUTexture(copy, &src, &dst, true);
+        SDL_EndGPUCopyPass(copy);
+        uploaded[i] = 1;
+    }
+
+    for (i = 0; i < 5; i++) {
+        if (uploaded[i]) {
+            break;
+        }
+    }
+    if (i == 5) {
+        static int ghost_no_upload_logs;
+        if (ghost_no_upload_logs++ < 5) {
+            port_log("ghost GPU: no slots uploaded");
+        }
+        return;
+    }
+
+    memset(&target, 0, sizeof(target));
+    target.texture = swap;
+    target.load_op = SDL_GPU_LOADOP_LOAD;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(cb, &target, 1, NULL);
+    if (pass == NULL) {
+        port_log("ghost GPU render pass failed: error=%s", SDL_GetError());
+        return;
+    }
+
+    SDL_BindGPUGraphicsPipeline(pass, pipe);
+
+    scissor.x = 0;
+    scissor.y = 0;
+    scissor.w = (int)sw;
+    scissor.h = (int)sh;
+    SDL_SetGPUScissor(pass, &scissor);
+
+    for (i = 0; i < 5; i++) {
+        SDL_GPUTextureSamplerBinding binding;
+        struct {
+            float dst[4];
+            float viewport[2];
+            float uv_scale[2];
+        } uniforms;
+        float sx, sy;
+
+        if (!uploaded[i]) {
+            continue;
+        }
+
+        sx = (float)rect[2] / (float)game_w;
+        sy = (float)rect[3] / (float)game_h;
+
+        uniforms.dst[0] = (float)rect[0] + (float)r.ghost_x[i] * sx;
+        uniforms.dst[1] = (float)rect[1] + (float)r.ghost_y[i] * sy;
+        uniforms.dst[2] = (float)r.ghost_width[i] * sx;
+        uniforms.dst[3] = (float)r.ghost_height[i] * sy;
+        uniforms.viewport[0] = (float)sw;
+        uniforms.viewport[1] = (float)sh;
+        uniforms.uv_scale[0] = (float)r.ghost_width[i] / 512.0f;
+        uniforms.uv_scale[1] = (float)r.ghost_height[i] / 512.0f;
+
+        binding.texture = r.ghost_textures[i];
+        binding.sampler = r.sampler;
+        SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+        SDL_PushGPUVertexUniformData(cb, 0, &uniforms, sizeof(uniforms));
+        SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+        {
+            static int ghost_draw_logs;
+            if (ghost_draw_logs++ < 10) {
+                port_log("ghost GPU draw: slot=%d pos=(%d,%d) size=%dx%d swap=%ux%u game=%dx%d rect=(%d,%d,%d,%d)",
+                         i, r.ghost_x[i], r.ghost_y[i],
+                         r.ghost_width[i], r.ghost_height[i],
+                         sw, sh, game_w, game_h,
+                         rect[0], rect[1], rect[2], rect[3]);
+            }
+        }
+    }
+
+    SDL_EndGPURenderPass(pass);
+}
+
 int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, RenderDestFn dest) {
     SDL_GPUCommandBuffer *cb;
     SDL_GPUTexture *swap = NULL;
@@ -2016,6 +2254,13 @@ int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, Rend
         if (!ok) {
             SDL_SubmitGPUCommandBuffer(cb); /* the units recorded into it still run */
             goto failed;
+        }
+    }
+    {
+        static int ghost_swap_logs;
+        if (ghost_swap_logs++ < 10) {
+            port_log("ghost GPU swapchain: swap=%p size=%ux%u device=%p window=%p",
+                     (void *)swap, sw, sh, (void *)r.device, (void *)r.window);
         }
     }
     if (swap != NULL) { /* NULL: the window is minimised or occluded; nothing to draw this frame */
@@ -2077,6 +2322,7 @@ int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, Rend
             }
         }
         render_draw(cb, swap, pipe, w, h, vram_xy, rect, 1);
+        render_gpu_draw_ghosts(cb, swap, sw, sh, rect, w, h);
         if (tr >= 0) {
             SDL_GPUGraphicsPipeline *opipe = r.pipe_overlay_swap ? r.pipe_overlay_swap : r.pipe_overlay_off;
             SDL_GPUColorTargetInfo oct;
