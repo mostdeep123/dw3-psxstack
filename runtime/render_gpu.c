@@ -2070,6 +2070,7 @@ static int render_source(SDL_GPUCommandBuffer *cb, const u32 *pixels, int w, int
 static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swap, Uint32 sw, Uint32 sh,
                                   const int *rect, int game_w, int game_h) {
     int i, uploaded[5] = {0};
+    int wide_pad = 0;
     SDL_GPUGraphicsPipeline *pipe;
     SDL_GPUColorTargetInfo target;
     SDL_GPURenderPass *pass;
@@ -2159,6 +2160,8 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
         return;
     }
 
+    wide_pad = render_gpu_wide_pad();
+
     memset(&target, 0, sizeof(target));
     target.texture = swap;
     target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -2193,7 +2196,7 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
         sx = (float)rect[2] / (float)game_w;
         sy = (float)rect[3] / (float)game_h;
 
-        uniforms.dst[0] = (float)rect[0] + (float)r.ghost_x[i] * sx;
+        uniforms.dst[0] = (float)rect[0] + (float)(r.ghost_x[i] + wide_pad) * sx;
         uniforms.dst[1] = (float)rect[1] + (float)r.ghost_y[i] * sy;
         uniforms.dst[2] = (float)r.ghost_width[i] * sx;
         uniforms.dst[3] = (float)r.ghost_height[i] * sy;
