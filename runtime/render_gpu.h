@@ -45,6 +45,9 @@ int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, Rend
 void render_gpu_ghost_begin(void);
 void render_gpu_ghost_set(int slot, const u8 *rgba, int w, int h, int x, int y);
 void render_gpu_ghost_clear(int slot);
+/* Dialog rectangles keep the game's message layer in front of Local Ghost sprites. */
+void render_gpu_ghost_occlude_rect(const void *key, int x, int y, int w, int h);
+void render_gpu_ghost_clear_occlusion(const void *key);
 /* The same present into an offscreen ow x oh target, read back into `out` (ow x oh, 0xFFRRGGBB); dest NULL: the whole
  * target (ow x oh = w x h gives the image itself). 0 on failure. */
 int render_gpu_readback(const u32 *pixels, int w, int h, const int *vram_xy, int ow, int oh, RenderDestFn dest,

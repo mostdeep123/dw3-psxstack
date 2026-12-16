@@ -150,6 +150,13 @@ typedef struct {
     int gpu_vert_count;
 } GpuMeshSlot;
 
+typedef struct {
+    const void *key;
+    int x, y, w, h;
+} RenderGhostOcclusion;
+
+#define RENDER_GPU_GHOST_OCCLUSIONS 8
+
 static struct {
     SDL_GPUDevice *device;
     SDL_Window *window;                    /* claimed; NULL headless */
@@ -175,6 +182,7 @@ static struct {
     int ghost_active[5];
     u8 *ghost_pixels[5];
     size_t ghost_capacity[5];
+    RenderGhostOcclusion ghost_occlusions[RENDER_GPU_GHOST_OCCLUSIONS];
     u32 *overlay_buf;
     int overlay_w, overlay_h;
     SDL_GPUTexture *target;                /* the readback's offscreen target and its download buffer */
@@ -1341,11 +1349,68 @@ void render_gpu_ghost_clear(int slot) {
     r.ghost_active[slot] = 0;
 }
 
+void render_gpu_ghost_occlude_rect(const void *key, int x, int y, int w, int h) {
+    int i;
+    int free_slot = -1;
+
+    if (key == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+
+    for (i = 0; i < RENDER_GPU_GHOST_OCCLUSIONS; i++) {
+        if (r.ghost_occlusions[i].key == key) {
+            r.ghost_occlusions[i].x = x;
+            r.ghost_occlusions[i].y = y;
+            r.ghost_occlusions[i].w = w;
+            r.ghost_occlusions[i].h = h;
+            return;
+        }
+        if (r.ghost_occlusions[i].key == NULL && free_slot < 0) {
+            free_slot = i;
+        }
+    }
+
+    if (free_slot >= 0) {
+        r.ghost_occlusions[free_slot].key = key;
+        r.ghost_occlusions[free_slot].x = x;
+        r.ghost_occlusions[free_slot].y = y;
+        r.ghost_occlusions[free_slot].w = w;
+        r.ghost_occlusions[free_slot].h = h;
+    } else {
+        static int full_logs;
+        if (full_logs++ < 3) {
+            port_log("ghost dialog occlusion: no free rectangle slots");
+        }
+    }
+}
+
+void render_gpu_ghost_clear_occlusion(const void *key) {
+    int i;
+
+    if (key == NULL) {
+        return;
+    }
+
+    for (i = 0; i < RENDER_GPU_GHOST_OCCLUSIONS; i++) {
+        if (r.ghost_occlusions[i].key == key) {
+            memset(&r.ghost_occlusions[i], 0, sizeof(r.ghost_occlusions[i]));
+            return;
+        }
+    }
+}
+
 void render_gpu_ghost_set(int slot, const u8 *rgba, int w, int h, int x, int y) {
     size_t bytes;
     u8 *pixels;
 
-    if (r.device == NULL || slot < 0 || slot >= 5 || rgba == NULL ||
+    if (r.device == NULL) {
+        static int no_device_logs;
+        if (no_device_logs++ < 5) {
+            port_log("ghost GPU set skipped: renderer device is not active");
+        }
+        return;
+    }
+    if (slot < 0 || slot >= 5 || rgba == NULL ||
         w <= 0 || h <= 0 || w > 512 || h > 512) {
         return;
     }
@@ -2067,6 +2132,44 @@ static int render_source(SDL_GPUCommandBuffer *cb, const u32 *pixels, int w, int
 }
 
 
+static void render_gpu_ghost_apply_occlusion(int slot) {
+    int i;
+    int gw = r.ghost_width[slot];
+    int gh = r.ghost_height[slot];
+    int gx = r.ghost_x[slot];
+    int gy = r.ghost_y[slot];
+    u8 *pixels = r.ghost_pixels[slot];
+
+    for (i = 0; i < RENDER_GPU_GHOST_OCCLUSIONS; i++) {
+        const RenderGhostOcclusion *occlusion = &r.ghost_occlusions[i];
+        int left, top, right, bottom, x, y;
+
+        if (occlusion->key == NULL) {
+            continue;
+        }
+
+        left = occlusion->x - gx;
+        top = occlusion->y - gy;
+        right = left + occlusion->w;
+        bottom = top + occlusion->h;
+
+        if (left < 0) left = 0;
+        if (top < 0) top = 0;
+        if (right > gw) right = gw;
+        if (bottom > gh) bottom = gh;
+
+        if (left >= right || top >= bottom) {
+            continue;
+        }
+
+        for (y = top; y < bottom; y++) {
+            for (x = left; x < right; x++) {
+                pixels[((size_t)y * (size_t)gw + (size_t)x) * 4u + 3u] = 0;
+            }
+        }
+    }
+}
+
 static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swap, Uint32 sw, Uint32 sh,
                                   const int *rect, int game_w, int game_h) {
     int i, uploaded[5] = {0};
@@ -2082,6 +2185,11 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
 
     pipe = r.pipe_ghost_swap ? r.pipe_ghost_swap : r.pipe_ghost_off;
     if (pipe == NULL || r.sampler == NULL) {
+        static int pipeline_logs;
+        if (pipeline_logs++ < 5) {
+            port_log("ghost GPU draw skipped: pipeline=%p sampler=%p swap_format=%d error=%s",
+                     (void *)pipe, (void *)r.sampler, (int)r.swap_format, SDL_GetError());
+        }
         return;
     }
 
@@ -2117,6 +2225,7 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
             continue;
         }
 
+        render_gpu_ghost_apply_occlusion(i);
         bytes = (size_t)gw * (size_t)gh * 4u;
         mapped = SDL_MapGPUTransferBuffer(r.device, r.ghost_uploads[i], true);
         if (mapped == NULL) {
@@ -2145,6 +2254,14 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
         SDL_UploadToGPUTexture(copy, &src, &dst, true);
         SDL_EndGPUCopyPass(copy);
         uploaded[i] = 1;
+        {
+            static int ghost_upload_logs;
+            if (ghost_upload_logs++ < 10) {
+                port_log("ghost GPU upload: slot=%d texture=%p size=%dx%d format=%d",
+                         i, (void *)r.ghost_textures[i], gw, gh,
+                         (int)SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+            }
+        }
     }
 
     for (i = 0; i < 5; i++) {
