@@ -153,6 +153,7 @@ typedef struct {
 typedef struct {
     const void *key;
     int x, y, w, h;
+    unsigned int last_seen_frame;
 } RenderGhostOcclusion;
 
 #define RENDER_GPU_GHOST_OCCLUSIONS 8
@@ -183,6 +184,7 @@ static struct {
     u8 *ghost_pixels[5];
     size_t ghost_capacity[5];
     RenderGhostOcclusion ghost_occlusions[RENDER_GPU_GHOST_OCCLUSIONS];
+    unsigned int ghost_frame_serial;
     u32 *overlay_buf;
     int overlay_w, overlay_h;
     SDL_GPUTexture *target;                /* the readback's offscreen target and its download buffer */
@@ -1337,8 +1339,20 @@ int render_gpu_active(void) {
 
 void render_gpu_ghost_begin(void) {
     int i;
+
     for (i = 0; i < 5; i++) {
         r.ghost_active[i] = 0;
+    }
+
+    if (++r.ghost_frame_serial == 0) {
+        r.ghost_frame_serial = 1;
+        memset(r.ghost_occlusions, 0, sizeof(r.ghost_occlusions));
+    }
+    for (i = 0; i < RENDER_GPU_GHOST_OCCLUSIONS; i++) {
+        if (r.ghost_occlusions[i].key != NULL &&
+            r.ghost_occlusions[i].last_seen_frame < r.ghost_frame_serial) {
+            memset(&r.ghost_occlusions[i], 0, sizeof(r.ghost_occlusions[i]));
+        }
     }
 }
 
@@ -1363,6 +1377,7 @@ void render_gpu_ghost_occlude_rect(const void *key, int x, int y, int w, int h) 
             r.ghost_occlusions[i].y = y;
             r.ghost_occlusions[i].w = w;
             r.ghost_occlusions[i].h = h;
+            r.ghost_occlusions[i].last_seen_frame = r.ghost_frame_serial + 1;
             return;
         }
         if (r.ghost_occlusions[i].key == NULL && free_slot < 0) {
@@ -1376,6 +1391,7 @@ void render_gpu_ghost_occlude_rect(const void *key, int x, int y, int w, int h) 
         r.ghost_occlusions[free_slot].y = y;
         r.ghost_occlusions[free_slot].w = w;
         r.ghost_occlusions[free_slot].h = h;
+        r.ghost_occlusions[free_slot].last_seen_frame = r.ghost_frame_serial + 1;
     } else {
         static int full_logs;
         if (full_logs++ < 3) {
