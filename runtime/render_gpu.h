@@ -45,6 +45,7 @@ int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, Rend
 void render_gpu_ghost_begin(void);
 void render_gpu_ghost_set(int slot, const u8 *rgba, int w, int h, int x, int y);
 void render_gpu_ghost_clear(int slot);
+void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst, int game_w, int game_h);
 /* Dialog rectangles keep the game's message layer in front of Local Ghost sprites. */
 void render_gpu_ghost_occlude_rect(const void *key, int x, int y, int w, int h);
 void render_gpu_ghost_clear_occlusion(const void *key);

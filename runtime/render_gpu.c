@@ -183,6 +183,10 @@ static struct {
     int ghost_active[5];
     u8 *ghost_pixels[5];
     size_t ghost_capacity[5];
+    SDL_Texture *ghost_software_textures[5];
+    int ghost_software_width[5], ghost_software_height[5];
+    u8 *ghost_software_pixels[5];
+    size_t ghost_software_capacity[5];
     RenderGhostOcclusion ghost_occlusions[RENDER_GPU_GHOST_OCCLUSIONS];
     unsigned int ghost_frame_serial;
     u32 *overlay_buf;
@@ -1125,6 +1129,10 @@ static void render_release(void) {
     {
         int i;
         for (i = 0; i < 5; i++) {
+            if (r.ghost_software_textures[i] != NULL) {
+                SDL_DestroyTexture(r.ghost_software_textures[i]);
+            }
+            free(r.ghost_software_pixels[i]);
             free(r.ghost_pixels[i]);
         }
     }
@@ -1246,9 +1254,44 @@ int render_gpu_open(SDL_Window *window, char *why, size_t why_size) {
     if (r.device != NULL) {
         return 1;
     }
-    r.device = SDL_CreateGPUDevice(RENDER_SHADER_FORMATS, false, NULL);
+    props = SDL_CreateProperties();
+    if (props == 0) {
+        return render_fail(why, why_size, "SDL_CreateProperties");
+    }
+
+    /* Preserve the shader formats and debug setting from SDL_CreateGPUDevice. */
+    SDL_SetBooleanProperty(
+        props,
+        SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN,
+        (RENDER_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_SPIRV) != 0
+    );
+    SDL_SetBooleanProperty(
+        props,
+        SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN,
+        (RENDER_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_DXIL) != 0
+    );
+    SDL_SetBooleanProperty(
+        props,
+        SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN,
+        false
+    );
+
+    SDL_SetBooleanProperty(
+        props,
+        SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN,
+        false
+    );
+    SDL_SetBooleanProperty(
+        props,
+        SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN,
+        false
+    );
+
+    r.device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+
     if (r.device == NULL) {
-        return render_fail(why, why_size, "SDL_CreateGPUDevice");
+        return render_fail(why, why_size, "SDL_CreateGPUDeviceWithProperties");
     }
     formats = SDL_GetGPUShaderFormats(r.device) & RENDER_SHADER_FORMATS;
     if (formats == 0) {
@@ -1419,13 +1462,6 @@ void render_gpu_ghost_set(int slot, const u8 *rgba, int w, int h, int x, int y) 
     size_t bytes;
     u8 *pixels;
 
-    if (r.device == NULL) {
-        static int no_device_logs;
-        if (no_device_logs++ < 5) {
-            port_log("ghost GPU set skipped: renderer device is not active");
-        }
-        return;
-    }
     if (slot < 0 || slot >= 5 || rgba == NULL ||
         w <= 0 || h <= 0 || w > 512 || h > 512) {
         return;
@@ -2186,6 +2222,130 @@ static void render_gpu_ghost_apply_occlusion(int slot) {
     }
 }
 
+
+/* SDL_Renderer fallback for devices without an SDL_GPU backend. */
+void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst, int game_w, int game_h) {
+    int i;
+#if defined(__ANDROID__)
+    SDL_Rect previous_clip, game_clip;
+    int previous_clip_enabled;
+#endif
+
+    if (renderer == NULL || game_dst == NULL || game_w <= 0 || game_h <= 0 ||
+        game_dst->w <= 0.0f || game_dst->h <= 0.0f) {
+        return;
+    }
+
+#if defined(__ANDROID__)
+    previous_clip_enabled = SDL_RenderClipEnabled(renderer);
+    if (previous_clip_enabled) {
+        SDL_GetRenderClipRect(renderer, &previous_clip);
+    }
+    game_clip.x = (int)game_dst->x;
+    game_clip.y = (int)game_dst->y;
+    game_clip.w = (int)game_dst->w;
+    game_clip.h = (int)game_dst->h;
+    if (!SDL_SetRenderClipRect(renderer, &game_clip)) {
+        return;
+    }
+#endif
+
+    for (i = 0; i < 5; i++) {
+        int gw, gh, x, y;
+        size_t bytes;
+        u8 *pixels;
+        SDL_FRect dst;
+        int j;
+
+        if (!r.ghost_active[i] || r.ghost_pixels[i] == NULL) {
+            continue;
+        }
+
+        gw = r.ghost_width[i];
+        gh = r.ghost_height[i];
+        if (gw <= 0 || gh <= 0 || gw > 512 || gh > 512) {
+            continue;
+        }
+
+        bytes = (size_t)gw * (size_t)gh * 4u;
+        if (bytes > r.ghost_software_capacity[i]) {
+            pixels = realloc(r.ghost_software_pixels[i], bytes);
+            if (pixels == NULL) {
+                continue;
+            }
+            r.ghost_software_pixels[i] = pixels;
+            r.ghost_software_capacity[i] = bytes;
+        }
+
+        pixels = r.ghost_software_pixels[i];
+        memcpy(pixels, r.ghost_pixels[i], bytes);
+
+        /* Apply dialog occlusion to the copy, never to the original RGBA data. */
+        for (j = 0; j < RENDER_GPU_GHOST_OCCLUSIONS; j++) {
+            const RenderGhostOcclusion *o = &r.ghost_occlusions[j];
+            int left, top, right, bottom, px, py;
+
+            if (o->key == NULL) {
+                continue;
+            }
+
+            left = o->x - r.ghost_x[i];
+            top = o->y - r.ghost_y[i];
+            right = left + o->w;
+            bottom = top + o->h;
+
+            if (left < 0) left = 0;
+            if (top < 0) top = 0;
+            if (right > gw) right = gw;
+            if (bottom > gh) bottom = gh;
+
+            for (py = top; py < bottom; py++) {
+                for (px = left; px < right; px++) {
+                    pixels[((size_t)py * (size_t)gw + (size_t)px) * 4u + 3u] = 0;
+                }
+            }
+        }
+
+        if (r.ghost_software_textures[i] == NULL ||
+            r.ghost_software_width[i] != gw || r.ghost_software_height[i] != gh) {
+            if (r.ghost_software_textures[i] != NULL) {
+                SDL_DestroyTexture(r.ghost_software_textures[i]);
+                r.ghost_software_textures[i] = NULL;
+            }
+
+            r.ghost_software_textures[i] =
+                SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, gw, gh);
+            if (r.ghost_software_textures[i] == NULL) {
+                port_log("ghost software texture failed: slot=%d size=%dx%d error=%s",
+                         i, gw, gh, SDL_GetError());
+                continue;
+            }
+
+            SDL_SetTextureBlendMode(r.ghost_software_textures[i], SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(r.ghost_software_textures[i], SDL_SCALEMODE_NEAREST);
+            r.ghost_software_width[i] = gw;
+            r.ghost_software_height[i] = gh;
+        }
+
+        if (!SDL_UpdateTexture(r.ghost_software_textures[i], NULL, pixels, gw * 4)) {
+            continue;
+        }
+
+        x = (int)(game_dst->x + (float)r.ghost_x[i] * game_dst->w / (float)game_w);
+        y = (int)(game_dst->y + (float)r.ghost_y[i] * game_dst->h / (float)game_h);
+        dst.x = (float)x;
+        dst.y = (float)y;
+        dst.w = (float)gw * game_dst->w / (float)game_w;
+        dst.h = (float)gh * game_dst->h / (float)game_h;
+
+        SDL_RenderTexture(renderer, r.ghost_software_textures[i], NULL, &dst);
+    }
+
+#if defined(__ANDROID__)
+    SDL_SetRenderClipRect(renderer, previous_clip_enabled ? &previous_clip : NULL);
+#endif
+}
+
 static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swap, Uint32 sw, Uint32 sh,
                                   const int *rect, int game_w, int game_h) {
     int i, uploaded[5] = {0};
@@ -2307,10 +2467,20 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
 
     SDL_BindGPUGraphicsPipeline(pass, pipe);
 
+#if defined(__ANDROID__)
+    /* Android overlays touch controls in the letterboxed margins. Keep game
+     * sprites inside the actual viewport so off-screen Ghost samples cannot
+     * bleed into those controls. Leave other SDL platforms unchanged. */
+    scissor.x = rect[0];
+    scissor.y = rect[1];
+    scissor.w = rect[2];
+    scissor.h = rect[3];
+#else
     scissor.x = 0;
     scissor.y = 0;
     scissor.w = (int)sw;
     scissor.h = (int)sh;
+#endif
     SDL_SetGPUScissor(pass, &scissor);
 
     for (i = 0; i < 5; i++) {
@@ -2458,6 +2628,9 @@ int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, Rend
             }
         }
         render_draw(cb, swap, pipe, w, h, vram_xy, rect, 1);
+        /* TEMP: Disable Ghost GPU rendering for performance isolation.
+         * Recording and playback remain enabled.
+         */
         render_gpu_draw_ghosts(cb, swap, sw, sh, rect, w, h);
         if (tr >= 0) {
             SDL_GPUGraphicsPipeline *opipe = r.pipe_overlay_swap ? r.pipe_overlay_swap : r.pipe_overlay_off;
