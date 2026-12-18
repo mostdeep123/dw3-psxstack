@@ -700,7 +700,7 @@ static void raster_rect(const GpuEvent *ev) {
         bg_reason = (u.kind[1] & F_SEMI) ? 0 : 1;
         sync_background(x, y, w, h);
     }
-    e = draw_add(&u, 6, x, y, w, h);
+    e = draw_add(&u, 6, sx, sy, sw, sh);
     replace(e, ev);
     rect_geometry(e, x, y, w, h);
     raster_blend(e);
@@ -717,11 +717,12 @@ static void raster_segment(const GpuEvent *ev) {
     int xmajor = adx >= ady;
     int major, minor, c, sx, sy;
     int xlim = ev->area_x1, ylim = ev->area_y1;
+    int asx, asy, asw, ash;
     int x0, y0, x1, y1, w, h;
     RasterUnit u;
     Record *e;
 
-    if (adx > 1023 || ady > 511) {
+    if (adx > 1023 || ady > 511 || !area(ev, &asx, &asy, &asw, &ash)) {
         return;
     }
     if ((xmajor && dx < 0) || (!xmajor && dy < 0)) {
@@ -781,7 +782,7 @@ static void raster_segment(const GpuEvent *ev) {
         bg_reason = (u.kind[1] & F_SEMI) ? 0 : 1;
         sync_background(x0, y0, w, h);
     }
-    e = draw_add(&u, 6, x0, y0, w, h);
+    e = draw_add(&u, 6, asx, asy, asw, ash);
     rect_geometry(e, x0, y0, w, h);
     raster_blend(e);
     mark_dirty(x0, y0, w, h);
@@ -1601,7 +1602,8 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
     SDL_GPURenderPass *pass = NULL;
     SDL_GPUCopyPass *copy = NULL;
     SDL_GPUTexture *bound = NULL; /* the replacement's slot */
-    int bound_linear = 0, bound_pipe = 0;
+    int bound_linear = 0, bound_pipe = 0, scissor_set = 0;
+    SDL_Rect bound_scissor = { 0, 0, 0, 0 };
     size_t i;
 
     if (r.nstaging > 0) {
@@ -1735,6 +1737,7 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
                 bind[2].sampler = r.sampler;
                 SDL_BindGPUFragmentSamplers(pass, 0, bind, 3);
                 bound = NULL;
+                scissor_set = 0;
             }
             if (e->pipe != bound_pipe) {
                 SDL_GPUTextureSamplerBinding bind[3];
@@ -1761,7 +1764,12 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
             scissor.y = e->y * r.scale;
             scissor.w = e->w * r.scale;
             scissor.h = e->h * r.scale;
-            SDL_SetGPUScissor(pass, &scissor);
+            if (!scissor_set || scissor.x != bound_scissor.x || scissor.y != bound_scissor.y ||
+                scissor.w != bound_scissor.w || scissor.h != bound_scissor.h) {
+                SDL_SetGPUScissor(pass, &scissor);
+                bound_scissor = scissor;
+                scissor_set = 1;
+            }
             /* The run: e, then the draws after it in the same pipeline, under the same scissor, with no replacement
              * or the one bound. A draw whose scissor is disjoint from e's is passed over and keeps its place among
              * the draws left (it writes none of the run's pixels, so the two orders draw the same picture: a
