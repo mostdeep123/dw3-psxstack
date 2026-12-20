@@ -47,6 +47,13 @@
 #include "savestate.h"
 #include "spu.h"
 
+#define DR_MP3_IMPLEMENTATION
+#include "../../port/third_party/dr_libs/dr_mp3.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #ifdef PSXSTACK_SDL
 #include <SDL3/SDL.h>
 #elif defined(PSXSTACK_SDL2)
@@ -65,6 +72,99 @@ static FILE *audio_wav;
 static const char *audio_wav_path;
 static unsigned long long audio_wav_bytes; /* sample bytes written */
 static int audio_wav_full;
+static int16_t *host_music;
+static size_t host_music_frames;
+static size_t host_music_pos;
+static int host_music_playing;
+
+int port_audio_music_start(const char *path) {
+    const char *file_path = path;
+    drmp3_config config;
+    drmp3_uint64 source_frames;
+    drmp3_int16 *source;
+    size_t i;
+#ifdef _WIN32
+    char resolved[1024];
+#endif
+
+    port_audio_music_stop();
+#ifdef _WIN32
+    {
+        FILE *probe = fopen(path, "rb");
+        if (probe == NULL && GetModuleFileNameA(NULL, resolved, sizeof(resolved)) != 0) {
+            char *slash = strrchr(resolved, '\\');
+            if (slash == NULL) slash = strrchr(resolved, '/');
+            if (slash != NULL && (size_t)(slash - resolved) + 1 + strlen(path) + 1 < sizeof(resolved)) {
+                slash[1] = '\0';
+                strcat(resolved, path);
+                file_path = resolved;
+            }
+        }
+        if (probe != NULL) fclose(probe);
+    }
+#endif
+    source = drmp3_open_file_and_read_pcm_frames_s16(file_path, &config, &source_frames, NULL);
+    if (source == NULL || source_frames == 0 || config.channels == 0) {
+        if (source != NULL) drmp3_free(source, NULL);
+        port_log("audio music: %s could not be decoded; keeping game music", file_path);
+        return 0;
+    }
+
+    host_music_frames = (size_t)((source_frames * SPU_RATE + config.sampleRate / 2) / config.sampleRate);
+    host_music = malloc(host_music_frames * 4);
+    if (host_music == NULL) {
+        drmp3_free(source, NULL);
+        host_music_frames = 0;
+        port_log("audio music: not enough memory for %s", file_path);
+        return 0;
+    }
+    for (i = 0; i < host_music_frames; i++) {
+        double source_pos = (double)i * config.sampleRate / SPU_RATE;
+        size_t a = (size_t)source_pos;
+        size_t b = a + 1 < (size_t)source_frames ? a + 1 : a;
+        int frac = (int)((source_pos - a) * 256.0);
+        int left_a = source[a * config.channels];
+        int left_b = source[b * config.channels];
+        int right_a = config.channels > 1 ? source[a * config.channels + 1] : left_a;
+        int right_b = config.channels > 1 ? source[b * config.channels + 1] : left_b;
+        host_music[i * 2] = (int16_t)(left_a + ((left_b - left_a) * frac) / 256);
+        host_music[i * 2 + 1] = (int16_t)(right_a + ((right_b - right_a) * frac) / 256);
+    }
+    drmp3_free(source, NULL);
+    host_music_pos = 0;
+    host_music_playing = 1;
+    port_log("audio music: playing %s (%.1f seconds)", file_path, (double)host_music_frames / SPU_RATE);
+    return 1;
+}
+
+void port_audio_music_stop(void) {
+    free(host_music);
+    host_music = NULL;
+    host_music_frames = 0;
+    host_music_pos = 0;
+    host_music_playing = 0;
+}
+
+int port_audio_music_active(void) {
+    return host_music_playing;
+}
+
+static void audio_music_mix(int16_t *samples, int frames) {
+    int i;
+    if (!host_music_playing) return;
+    for (i = 0; i < frames; i++) {
+        int left, right;
+        if (host_music_pos >= host_music_frames) {
+            /* Battle music is a loop: wrap at the source boundary instead of falling back to the boss track. */
+            host_music_pos = 0;
+        }
+        left = (int)samples[i * 2] + (int)host_music[host_music_pos * 2];
+        right = (int)samples[i * 2 + 1] + (int)host_music[host_music_pos * 2 + 1];
+        samples[i * 2] = (int16_t)(left > 32767 ? 32767 : left < -32768 ? -32768 : left);
+        samples[i * 2 + 1] = (int16_t)(right > 32767 ? 32767 : right < -32768 ? -32768 : right);
+        host_music_pos++;
+    }
+}
 
 static void audio_put_le(unsigned char *p, uint32_t v, int bytes) {
     int i;
@@ -356,6 +456,7 @@ void port_audio_frame(void) {
         } else {
             spu_render(audio_buf, frames);
         }
+        audio_music_mix(audio_buf, frames);
         if (t0 != 0) {
             port_gpu_log_audio(port_gpu_cycles() - t0);
         }

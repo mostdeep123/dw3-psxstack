@@ -2192,13 +2192,26 @@ static int render_source(SDL_GPUCommandBuffer *cb, const u32 *pixels, int w, int
 }
 
 
-static void render_gpu_ghost_apply_occlusion(int slot) {
+static u8 *render_gpu_ghost_apply_occlusion(int slot) {
     int i;
     int gw = r.ghost_width[slot];
     int gh = r.ghost_height[slot];
     int gx = r.ghost_x[slot];
     int gy = r.ghost_y[slot];
-    u8 *pixels = r.ghost_pixels[slot];
+    size_t bytes = (size_t)gw * (size_t)gh * 4u;
+    u8 *pixels;
+
+    if (bytes > r.ghost_software_capacity[slot]) {
+        pixels = realloc(r.ghost_software_pixels[slot], bytes);
+        if (pixels == NULL) {
+            return NULL;
+        }
+        r.ghost_software_pixels[slot] = pixels;
+        r.ghost_software_capacity[slot] = bytes;
+    }
+
+    pixels = r.ghost_software_pixels[slot];
+    memcpy(pixels, r.ghost_pixels[slot], bytes);
 
     for (i = 0; i < RENDER_GPU_GHOST_OCCLUSIONS; i++) {
         const RenderGhostOcclusion *occlusion = &r.ghost_occlusions[i];
@@ -2228,23 +2241,23 @@ static void render_gpu_ghost_apply_occlusion(int slot) {
             }
         }
     }
+
+    return pixels;
 }
 
 
 /* SDL_Renderer fallback for devices without an SDL_GPU backend. */
 void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst, int game_w, int game_h) {
     int i;
-#if defined(__ANDROID__)
     SDL_Rect previous_clip, game_clip;
     int previous_clip_enabled;
-#endif
+    int wide_pad;
 
     if (renderer == NULL || game_dst == NULL || game_w <= 0 || game_h <= 0 ||
         game_dst->w <= 0.0f || game_dst->h <= 0.0f) {
         return;
     }
 
-#if defined(__ANDROID__)
     previous_clip_enabled = SDL_RenderClipEnabled(renderer);
     if (previous_clip_enabled) {
         SDL_GetRenderClipRect(renderer, &previous_clip);
@@ -2256,7 +2269,7 @@ void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst
     if (!SDL_SetRenderClipRect(renderer, &game_clip)) {
         return;
     }
-#endif
+    wide_pad = render_gpu_wide_pad();
 
     for (i = 0; i < 5; i++) {
         int gw, gh, x, y;
@@ -2331,6 +2344,7 @@ void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst
 
             SDL_SetTextureBlendMode(r.ghost_software_textures[i], SDL_BLENDMODE_BLEND);
             SDL_SetTextureScaleMode(r.ghost_software_textures[i], SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureAlphaMod(r.ghost_software_textures[i], 153);
             r.ghost_software_width[i] = gw;
             r.ghost_software_height[i] = gh;
         }
@@ -2339,7 +2353,7 @@ void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst
             continue;
         }
 
-        x = (int)(game_dst->x + (float)r.ghost_x[i] * game_dst->w / (float)game_w);
+        x = (int)(game_dst->x + (float)(r.ghost_x[i] + wide_pad) * game_dst->w / (float)game_w);
         y = (int)(game_dst->y + (float)r.ghost_y[i] * game_dst->h / (float)game_h);
         dst.x = (float)x;
         dst.y = (float)y;
@@ -2349,9 +2363,7 @@ void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst
         SDL_RenderTexture(renderer, r.ghost_software_textures[i], NULL, &dst);
     }
 
-#if defined(__ANDROID__)
     SDL_SetRenderClipRect(renderer, previous_clip_enabled ? &previous_clip : NULL);
-#endif
 }
 
 static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swap, Uint32 sw, Uint32 sh,
@@ -2409,14 +2421,20 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
             continue;
         }
 
-        render_gpu_ghost_apply_occlusion(i);
         bytes = (size_t)gw * (size_t)gh * 4u;
-        mapped = SDL_MapGPUTransferBuffer(r.device, r.ghost_uploads[i], true);
-        if (mapped == NULL) {
-            port_log("ghost GPU map failed: slot=%d error=%s", i, SDL_GetError());
-            continue;
+        {
+            u8 *occluded_pixels = render_gpu_ghost_apply_occlusion(i);
+
+            if (occluded_pixels == NULL) {
+                continue;
+            }
+            mapped = SDL_MapGPUTransferBuffer(r.device, r.ghost_uploads[i], true);
+            if (mapped == NULL) {
+                port_log("ghost GPU map failed: slot=%d error=%s", i, SDL_GetError());
+                continue;
+            }
+            memcpy(mapped, occluded_pixels, bytes);
         }
-        memcpy(mapped, r.ghost_pixels[i], bytes);
         SDL_UnmapGPUTransferBuffer(r.device, r.ghost_uploads[i]);
 
         memset(&src, 0, sizeof(src));
@@ -2475,20 +2493,10 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
 
     SDL_BindGPUGraphicsPipeline(pass, pipe);
 
-#if defined(__ANDROID__)
-    /* Android overlays touch controls in the letterboxed margins. Keep game
-     * sprites inside the actual viewport so off-screen Ghost samples cannot
-     * bleed into those controls. Leave other SDL platforms unchanged. */
     scissor.x = rect[0];
     scissor.y = rect[1];
     scissor.w = rect[2];
     scissor.h = rect[3];
-#else
-    scissor.x = 0;
-    scissor.y = 0;
-    scissor.w = (int)sw;
-    scissor.h = (int)sh;
-#endif
     SDL_SetGPUScissor(pass, &scissor);
 
     for (i = 0; i < 5; i++) {

@@ -200,6 +200,12 @@ void port_audio_pause(int paused); /* the device paused (the pump's pause); noth
  * starts again from its target. The WAV and the SPU never change. */
 void port_audio_set_mute(int mute);
 void port_audio_resync(void);
+/* Optional host music layered over the SPU (used by the PC port's Ghost battle).
+ * The file is a 44.1 kHz, stereo, signed 16-bit PCM WAV beside the executable.
+ * Missing/invalid files are logged and leave the normal game music untouched. */
+int port_audio_music_start(const char *path);
+void port_audio_music_stop(void);
+int port_audio_music_active(void);
 
 /* ---- mods.c: the built-in mods (docs/LAUNCHER.md "Mod manifest", "Mod runtime") ----
  * port_mods_settings: the settings' `mods` section (NULL: every mod off) read against the registry; a bad value fails
