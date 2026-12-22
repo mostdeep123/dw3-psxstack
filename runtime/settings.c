@@ -144,9 +144,11 @@ void port_settings_load(const char *path) {
     static const char *const top_keys[] = { "schema", "disc", "video", "audio", "memcard1", "memcard2", "watchdog",
                                             "input", "mods", "mod_order", "launcher", "debug", NULL };
     static const char *const disc_keys[] = { "path", "sha1", NULL };
-    static const char *const video_keys[] = { "window", "scale", "fullscreen", "fill", "fmv_autocrop", "hide_cursor", "refresh", "renderer",
-                                              "internal_scale", "subpixel", "filter", "crt", NULL };
-    static const char *const audio_keys[] = { "mute", NULL };
+    static const char *const video_keys[] = { "window", "scale", "fullscreen", "fill", "fmv_autocrop", "hide_cursor",
+                                              "refresh", "renderer", "internal_scale", "subpixel", "depth_buffer",
+                                              "soft_shadows", "smooth_3d", "filter", "crt", "sharpen", "brightness",
+                                              "gamma", "saturation", NULL };
+    static const char *const audio_keys[] = { "mute", "limiter", NULL };
     static const char *const crt_keys[] = { "scanlines", "mask", "curvature", NULL };
     PortSettings *s = &port_settings;
     const PortJson *root, *v, *obj;
@@ -167,8 +169,16 @@ void port_settings_load(const char *path) {
     s->refresh = 50;
     s->internal_scale = 1;
     s->subpixel = 1;
+    s->depth_buffer = 1;
+    s->soft_shadows = 0;
+    s->smooth_3d = 0;
     s->crt_scanlines = 50;
     s->crt_mask = 30;
+    s->sharpen = 0;
+    s->brightness = 0;
+    s->gamma = 0;
+    s->saturation = 0;
+    s->limiter = 1;
     s->memcard[0] = settings_join(s->dir, "card1.mcd");
     s->memcard[1] = settings_join(s->dir, "card2.mcd");
 
@@ -248,10 +258,18 @@ void port_settings_load(const char *path) {
             settings_int(v, "video.crt", "mask", 0, 100, &s->crt_mask);
             settings_int(v, "video.crt", "curvature", 0, 100, &s->crt_curvature);
         }
+        settings_bool(obj, "video", "depth_buffer", &s->depth_buffer);
+        settings_bool(obj, "video", "soft_shadows", &s->soft_shadows);
+        settings_bool(obj, "video", "smooth_3d", &s->smooth_3d);
+        settings_int(obj, "video", "sharpen", 0, 10, &s->sharpen);
+        settings_int(obj, "video", "brightness", -10, 10, &s->brightness);
+        settings_int(obj, "video", "gamma", -10, 10, &s->gamma);
+        settings_int(obj, "video", "saturation", -10, 10, &s->saturation);
     }
     if ((obj = settings_member(root, "", "audio", PORT_JSON_OBJECT)) != NULL) {
         settings_unknown(obj, "audio", audio_keys);
         settings_bool(obj, "audio", "mute", &s->mute);
+        settings_bool(obj, "audio", "limiter", &s->limiter);
     }
     settings_memcard(root, "memcard1", 0);
     settings_memcard(root, "memcard2", 1);
@@ -307,10 +325,35 @@ void port_settings_print(FILE *f, const PortSettings *s) {
         fputs(",\n    \"hide_cursor\": true", f);
     }
     fprintf(f, ",\n    \"subpixel\": \"%s\"", s->subpixel == 2 ? "perspective" : s->subpixel ? "on" : "off");
+    if (!s->depth_buffer) {
+        fputs(",\n    \"depth_buffer\": false", f);
+    }
+    if (s->soft_shadows) {
+        fputs(",\n    \"soft_shadows\": true", f);
+    }
+    if (s->smooth_3d) {
+        fputs(",\n    \"smooth_3d\": true", f);
+    }
     fprintf(f, ",\n    \"filter\": \"%s\"", port_filter_names[s->filter]);
     fprintf(f, ",\n    \"crt\": { \"scanlines\": %d, \"mask\": %d, \"curvature\": %d }", s->crt_scanlines, s->crt_mask,
             s->crt_curvature);
-    fprintf(f, "\n  },\n  \"audio\": {\n    \"mute\": %s\n  },\n  \"memcard1\": ", s->mute ? "true" : "false");
+    if (s->sharpen) {
+        fprintf(f, ",\n    \"sharpen\": %d", s->sharpen);
+    }
+    if (s->brightness) {
+        fprintf(f, ",\n    \"brightness\": %d", s->brightness);
+    }
+    if (s->gamma) {
+        fprintf(f, ",\n    \"gamma\": %d", s->gamma);
+    }
+    if (s->saturation) {
+        fprintf(f, ",\n    \"saturation\": %d", s->saturation);
+    }
+    fprintf(f, "\n  },\n  \"audio\": {\n    \"mute\": %s", s->mute ? "true" : "false");
+    if (!s->limiter) {
+        fputs(",\n    \"limiter\": false", f);
+    }
+    fputs("\n  },\n  \"memcard1\": ", f);
     settings_print_path(f, s->memcard[0]);
     fputs(",\n  \"memcard2\": ", f);
     settings_print_path(f, s->memcard[1]);

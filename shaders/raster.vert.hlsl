@@ -31,13 +31,18 @@ Out main(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     Geometry g = geometry[instance];
     Out o;
     float2 p;
+    float z = 0.0;
     if (g.mode.x == 0) {
         p = (id == 1 ? g.v01.zw : id == 2 ? g.v2.xy : g.v01.xy) * g.target.z + g.target.w;
+        int iz = (id == 1 ? g.mode.z : id == 2 ? g.mode.w : g.mode.y);
+        if (iz > 0) {
+            z = clamp(1.0 / float(iz), 0.0, 1.0);
+        }
     } else {
         uint c = corner[id];
         p = float2((c & 1) ? g.rect.z : g.rect.x, (c & 2) ? g.rect.w : g.rect.y) * g.target.z;
     }
-    o.pos = float4(p.x / g.target.x * 2.0 - 1.0, 1.0 - p.y / g.target.y * 2.0, 0.0, 1.0);
+    o.pos = float4(p.x / g.target.x * 2.0 - 1.0, 1.0 - p.y / g.target.y * 2.0, z, 1.0);
     o.unit = instance;
     return o;
 }

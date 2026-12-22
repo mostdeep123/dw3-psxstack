@@ -457,3 +457,55 @@ int psyq_gte_shadow_find(const void *src, u32 word, int *fx, int *fy, int *z) {
     *z = e->z;
     return 1;
 }
+
+void psyq_gte_shadow_copy(const void *dst, const void *src, u32 word) {
+    const AddrEntry *e;
+    GteShadowXY s;
+    s32 ix, iy;
+
+    if (!psyq_gte_shadow_on || dst == NULL || src == NULL) {
+        return;
+    }
+    ix = (s32)(word << 21) >> 21;
+    iy = (s32)(word << 5) >> 21;
+    e = addr_get(src);
+    if (e == NULL || !e->valid || e->word != word || (e->x >> 16) != ix || (e->y >> 16) != iy) {
+        return;
+    }
+    s.x = e->x;
+    s.y = e->y;
+    s.z = e->z;
+    s.valid = 1;
+    addr_put(dst, word, &s, 0);
+}
+
+int psyq_gte_precise_faces(const void *const from[4], int quad) {
+    s32 x[4], y[4];
+    int n = quad ? 4 : 3, i;
+    s64 c0, c1;
+
+    if (!psyq_gte_shadow_on) {
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        const AddrEntry *e;
+        u32 word;
+        s32 ix, iy;
+
+        if (from[i] == NULL) {
+            return -1;
+        }
+        memcpy(&word, from[i], 4);
+        ix = (s32)(word << 21) >> 21;
+        iy = (s32)(word << 5) >> 21;
+        e = addr_get(from[i]);
+        if (e == NULL || !e->valid || e->word != word || (e->x >> 16) != ix || (e->y >> 16) != iy) {
+            return -1;
+        }
+        x[i] = e->x;
+        y[i] = e->y;
+    }
+    c0 = (s64)(x[1] - x[0]) * (s64)(y[2] - y[0]) - (s64)(x[2] - x[0]) * (s64)(y[1] - y[0]);
+    c1 = quad ? (s64)(x[3] - x[1]) * (s64)(y[2] - y[1]) - (s64)(x[2] - x[1]) * (s64)(y[3] - y[1]) : 0;
+    return (c0 > 0 || c1 > 0) ? 1 : 0;
+}

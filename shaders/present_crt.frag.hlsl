@@ -51,5 +51,5 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
     int x = int(pos.x) % 3;
     float3 grille = float3(x == 0 ? 1.0 : 1.0 - 0.75 * m, x == 1 ? 1.0 : 1.0 - 0.75 * m, x == 2 ? 1.0 : 1.0 - 0.75 * m);
     col *= grille / (1.0 - 0.5 * m) * edge;
-    return float4(floor(pow(saturate(col), 1.0 / 2.2) * 255.0 + 0.5) / 255.0, 1.0);
+    return float4(apply_grade(floor(pow(saturate(col), 1.0 / 2.2) * 255.0 + 0.5) / 255.0), 1.0);
 }

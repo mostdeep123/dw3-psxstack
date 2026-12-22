@@ -144,10 +144,35 @@ long port_pace_get(void) {
     return pump_pace;
 }
 
+static long long menu_clock_t0 = -1;
+static long long menu_clock_paused_ns = 0;
+
+int port_menu_repeat_time(void) {
+    long long now, elapsed, sec, nsec, ticks;
+    long ref;
+    if (!port_window || port_script_active) {
+        return -1;
+    }
+    now = port_clock_ns();
+    if (menu_clock_t0 < 0) {
+        menu_clock_t0 = now;
+    }
+    elapsed = now - menu_clock_t0 - menu_clock_paused_ns;
+    if (elapsed < 0) {
+        elapsed = 0;
+    }
+    ref = (port_rate == 50 || port_rate == 60) ? port_rate : 60;
+    sec = elapsed / 1000000000LL;
+    nsec = elapsed % 1000000000LL;
+    ticks = sec * ref + (nsec * ref) / 1000000000LL;
+    return (int)(ticks & 0x7FFFFFFF);
+}
+
 /* The pause: between two vsyncs, until the pause key again, the channel's resume (or the window's close, which
  * exits). The channel's reset, asked for while paused, runs once the loop is left (port_debug_resumed): the longjmp
  * must not skip the audio's and the window's un-pause. */
 static void port_pause(void) {
+    long long pause_t0 = port_clock_ns();
     port_phase_suspend();
     port_log("pause at frame %ld", port_frames);
     port_video_set_paused(1);
@@ -174,6 +199,12 @@ static void port_pause(void) {
     }
     port_audio_pause(0);
     port_video_set_paused(0);
+    if (menu_clock_t0 >= 0) {
+        long long pause_dt = port_clock_ns() - pause_t0;
+        if (pause_dt > 0) {
+            menu_clock_paused_ns += pause_dt;
+        }
+    }
     port_phase_resume();
     pump_pace_restart = 1;
     port_log("resume at frame %ld", port_frames);

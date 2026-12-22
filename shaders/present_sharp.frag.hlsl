@@ -4,10 +4,22 @@
 // in a 1080-line window). A rectangle smaller than the picture is the average (present_source.hlsli box()).
 #include "present_source.hlsli"
 
+float3 sample_px(int2 p) {
+    if (shrinking()) {
+        return box(p) / 255.0;
+    }
+    if (param.x < 0.0) {
+        return nearest_at(p) / 255.0;
+    }
+    return floor(sharp_at(float2(p) + 0.5) + 0.5) / 255.0;
+}
+
 float4 main(float4 pos : SV_Position) : SV_Target0 {
     int2 p = int2(pos.xy) - dst.xy;
-    if (shrinking()) {
-        return float4(box(p) / 255.0, 1.0);
+    float3 c = sample_px(p);
+    if (post.x > 0.0) {
+        c = cas_5(c, sample_px(p - int2(0, 1)), sample_px(p + int2(0, 1)),
+                  sample_px(p - int2(1, 0)), sample_px(p + int2(1, 0)));
     }
-    return float4(floor(sharp_at(float2(p) + 0.5) + 0.5) / 255.0, 1.0);
+    return float4(apply_grade(c), 1.0);
 }

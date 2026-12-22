@@ -268,6 +268,8 @@ void render_gpu_wide_event(const GpuEvent *ev) {
         return;
     }
     switch (ev->kind) {
+    case GPU_EV_OTAG:
+        break;
     case GPU_EV_MESH:
         s = wide_area_slot(ev);
         if (s == NULL) {

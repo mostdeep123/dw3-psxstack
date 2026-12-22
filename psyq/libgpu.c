@@ -389,6 +389,7 @@ u32 *ClearOTag(u32 *ot, s32 n) {
 
 /* Draws (and records) the list from `p` (gfx_draw_layer passes the far end of a reversed table). */
 void DrawOTag(u32 *p) {
+    gpu_otag_begin();
     psyq_gpu_walk(p, "DrawOTag");
 }
 
