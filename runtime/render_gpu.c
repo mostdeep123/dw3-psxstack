@@ -51,6 +51,7 @@
 #include "psxstack/port_runtime.h"
 #include "psyq_internal.h"
 #include "render_gpu.h"
+#include "render_gpu_ghost.h"
 #include "render_gpu_internal.h"
 #include "render_gpu_wide.h"
 #include "render_gpu_subpixel.h"
@@ -1438,7 +1439,7 @@ void render_gpu_ghost_occlude_rect(const void *key, int x, int y, int w, int h) 
         r.ghost_occlusions[free_slot].last_seen_frame = r.ghost_frame_serial + 1;
     } else {
         static int full_logs;
-        if (full_logs++ < 3) {
+        if (port_log_verbose() && full_logs++ < 3) {
             port_log("ghost dialog occlusion: no free rectangle slots");
         }
     }
@@ -2337,8 +2338,10 @@ void render_gpu_ghost_software(SDL_Renderer *renderer, const SDL_FRect *game_dst
             r.ghost_software_textures[i] =
                 SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, gw, gh);
             if (r.ghost_software_textures[i] == NULL) {
-                port_log("ghost software texture failed: slot=%d size=%dx%d error=%s",
-                         i, gw, gh, SDL_GetError());
+                if (port_log_verbose()) {
+                    port_log("ghost software texture failed: slot=%d size=%dx%d error=%s",
+                             i, gw, gh, SDL_GetError());
+                }
                 continue;
             }
 
@@ -2382,7 +2385,7 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
     pipe = r.pipe_ghost_swap ? r.pipe_ghost_swap : r.pipe_ghost_off;
     if (pipe == NULL || r.sampler == NULL) {
         static int pipeline_logs;
-        if (pipeline_logs++ < 5) {
+        if (port_log_verbose() && pipeline_logs++ < 5) {
             port_log("ghost GPU draw skipped: pipeline=%p sampler=%p swap_format=%d error=%s",
                      (void *)pipe, (void *)r.sampler, (int)r.swap_format, SDL_GetError());
         }
@@ -2415,9 +2418,11 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
             r.ghost_uploads[i] = render_buffer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 512u * 512u * 4u);
         }
         if (r.ghost_textures[i] == NULL || r.ghost_uploads[i] == NULL) {
-            port_log("ghost GPU resource failed: slot=%d texture=%p upload=%p error=%s",
-                     i, (void *)r.ghost_textures[i], (void *)r.ghost_uploads[i],
-                     SDL_GetError());
+            if (port_log_verbose()) {
+                port_log("ghost GPU resource failed: slot=%d texture=%p upload=%p error=%s",
+                         i, (void *)r.ghost_textures[i], (void *)r.ghost_uploads[i],
+                         SDL_GetError());
+            }
             continue;
         }
 
@@ -2430,7 +2435,9 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
             }
             mapped = SDL_MapGPUTransferBuffer(r.device, r.ghost_uploads[i], true);
             if (mapped == NULL) {
-                port_log("ghost GPU map failed: slot=%d error=%s", i, SDL_GetError());
+                if (port_log_verbose()) {
+                    port_log("ghost GPU map failed: slot=%d error=%s", i, SDL_GetError());
+                }
                 continue;
             }
             memcpy(mapped, occluded_pixels, bytes);
@@ -2450,7 +2457,9 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
 
         copy = SDL_BeginGPUCopyPass(cb);
         if (copy == NULL) {
-            port_log("ghost GPU copy pass failed: slot=%d error=%s", i, SDL_GetError());
+            if (port_log_verbose()) {
+                port_log("ghost GPU copy pass failed: slot=%d error=%s", i, SDL_GetError());
+            }
             continue;
         }
         SDL_UploadToGPUTexture(copy, &src, &dst, true);
@@ -2458,7 +2467,7 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
         uploaded[i] = 1;
         {
             static int ghost_upload_logs;
-            if (ghost_upload_logs++ < 10) {
+            if (port_log_verbose() && ghost_upload_logs++ < 10) {
                 port_log("ghost GPU upload: slot=%d texture=%p size=%dx%d format=%d",
                          i, (void *)r.ghost_textures[i], gw, gh,
                          (int)SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
@@ -2473,7 +2482,7 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
     }
     if (i == 5) {
         static int ghost_no_upload_logs;
-        if (ghost_no_upload_logs++ < 5) {
+        if (port_log_verbose() && ghost_no_upload_logs++ < 5) {
             port_log("ghost GPU: no slots uploaded");
         }
         return;
@@ -2487,7 +2496,9 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
     target.store_op = SDL_GPU_STOREOP_STORE;
     pass = SDL_BeginGPURenderPass(cb, &target, 1, NULL);
     if (pass == NULL) {
-        port_log("ghost GPU render pass failed: error=%s", SDL_GetError());
+        if (port_log_verbose()) {
+            port_log("ghost GPU render pass failed: error=%s", SDL_GetError());
+        }
         return;
     }
 
@@ -2531,7 +2542,7 @@ static void render_gpu_draw_ghosts(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *swa
         SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
         {
             static int ghost_draw_logs;
-            if (ghost_draw_logs++ < 10) {
+            if (port_log_verbose() && ghost_draw_logs++ < 10) {
                 port_log("ghost GPU draw: slot=%d pos=(%d,%d) size=%dx%d swap=%ux%u game=%dx%d rect=(%d,%d,%d,%d)",
                          i, r.ghost_x[i], r.ghost_y[i],
                          r.ghost_width[i], r.ghost_height[i],
@@ -2580,7 +2591,7 @@ int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, Rend
     }
     {
         static int ghost_swap_logs;
-        if (ghost_swap_logs++ < 10) {
+        if (port_log_verbose() && ghost_swap_logs++ < 10) {
             port_log("ghost GPU swapchain: swap=%p size=%ux%u device=%p window=%p",
                      (void *)swap, sw, sh, (void *)r.device, (void *)r.window);
         }
@@ -2644,9 +2655,6 @@ int render_gpu_present(const u32 *pixels, int w, int h, const int *vram_xy, Rend
             }
         }
         render_draw(cb, swap, pipe, w, h, vram_xy, rect, 1);
-        /* TEMP: Disable Ghost GPU rendering for performance isolation.
-         * Recording and playback remain enabled.
-         */
         render_gpu_draw_ghosts(cb, swap, sw, sh, rect, w, h);
         if (tr >= 0) {
             SDL_GPUGraphicsPipeline *opipe = r.pipe_overlay_swap ? r.pipe_overlay_swap : r.pipe_overlay_off;
