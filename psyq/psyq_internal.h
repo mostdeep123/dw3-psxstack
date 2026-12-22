@@ -128,7 +128,8 @@ typedef enum {
     GPU_EV_COPY,
     GPU_EV_LOAD,
     GPU_EV_POWER_ON,
-    GPU_EV_MESH
+    GPU_EV_MESH,
+    GPU_EV_OTAG
 } GpuEventKind;
 typedef struct {
     GpuEventKind kind;
@@ -145,8 +146,10 @@ typedef struct {
                       * the width up for a fill), wrapping at the VRAM's edges */
     int sx, sy;      /* copy: the source */
     u16 color;       /* fill: the 15-bit colour */
+    int soft_shadow; /* rectangle: field actor shadow tagged for smooth elliptical shading */
 } GpuEvent;
 void gpu_set_listener(void (*listener)(const GpuEvent *ev));
+void gpu_otag_begin(void);
 /* The listener draws every primitive itself: gpu.c emits the event and returns without rasterising, so the CPU's
  * gpu_vram stops being the truth for drawn pixels and the display and the checkpoint have to come from the listener
  * (runtime/render_gles.c). LoadImage, Fill and Copy keep writing the CPU's VRAM: it costs microseconds and it is the

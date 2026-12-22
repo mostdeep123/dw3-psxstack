@@ -380,6 +380,38 @@ void port_video_set_subpixel(int mode) {
 #endif
 }
 
+void port_video_set_depth(int on) {
+#ifdef PSXSTACK_SDL
+    render_gpu_set_depth(on);
+#else
+    (void)on;
+#endif
+}
+
+void port_video_set_soft_shadows(int on) {
+#ifdef PSXSTACK_SDL
+    render_gpu_set_soft_shadows(on);
+#else
+    (void)on;
+#endif
+}
+
+void port_video_set_smooth_3d(int on) {
+#ifdef PSXSTACK_SDL
+    render_gpu_set_smooth_3d(on);
+#else
+    (void)on;
+#endif
+}
+
+int port_video_soft_shadows(void) {
+#ifdef PSXSTACK_SDL
+    return render_gpu_soft_shadows();
+#else
+    return 0;
+#endif
+}
+
 void port_video_set_filter(const PortFilter *f) {
     video_filter = *f;
 }

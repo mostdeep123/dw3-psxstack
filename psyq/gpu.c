@@ -106,6 +106,15 @@ void gpu_set_listener(void (*listener)(const GpuEvent *ev)) {
     gpu_listener = listener;
 }
 
+void gpu_otag_begin(void) {
+    if (gpu_listener != NULL) {
+        GpuEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = GPU_EV_OTAG;
+        gpu_listener(&ev);
+    }
+}
+
 void gpu_set_listener_replaces(int on) {
     gpu_listener_replaces = on != 0;
 }
@@ -1776,15 +1785,20 @@ static void gpu_rectangle(const u32 *w) {
             r = gg = b = 128; /* the same pixels as raw (the span loops' comment) */
         }
     }
+    int soft_shadow = 0;
     if (size == 0) {
         u32 wh = w[textured ? 3 : 2];
 
         width = wh & 0x3FF;
         height = (wh >> 16) & 0x1FF;
+        soft_shadow = textured && m.semi && width == 32 && height == 16 && (wh >> 31);
     } else {
         width = height = size == 1 ? 1 : size == 2 ? 8 : 16;
     }
     gpu_mode_from_texpage(&m);
+    if (soft_shadow && m.abr != 2) {
+        soft_shadow = 0;
+    }
     m.dither = 0;
     /* The same measurement switch as gpu_triangle's: a scene's background is usually rectangles, not triangles. */
     if (gpu_skip_above() > 0 && (long)width * height > gpu_skip_big) {
@@ -1805,6 +1819,7 @@ static void gpu_rectangle(const u32 *w) {
         ev.y = y0;
         ev.w = width;
         ev.h = height;
+        ev.soft_shadow = soft_shadow;
         gpu_listener(&ev);
         if (gpu_listener_replaces) {
             return; /* the listener drew it; the CPU's VRAM is not the truth for drawn pixels any more */

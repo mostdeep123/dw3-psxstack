@@ -30,6 +30,7 @@ typedef struct {
     Sint32 src[4];  /* the picture's size at the internal scale; the VRAM target's size */
     Sint32 cut[4];  /* the picture's corner in the VRAM, the internal scale (0: the image), the display's lines */
     float param[4]; /* the filter's parameters */
+    float post[4];  /* sharpen (0..1), brightness (-0.25..0.25), gamma exponent, saturation factor */
 } RenderPresentView;
 
 /* The filter's pipelines (for B8G8R8A8, the readback's format, and for `swap_format` unless it is INVALID), created

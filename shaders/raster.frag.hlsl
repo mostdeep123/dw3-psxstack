@@ -84,6 +84,8 @@ static uint unit_index;
 // only, whose output is F's contribution to the blend (B is the blender's); F_HW_OPAQUE, the opaque pixels only.
 #define F_HW_BLEND 1024
 #define F_HW_OPAQUE 2048
+#define F_SOFT_SHADOW 4096
+#define F_SMOOTH_3D 8192
 
 static const int dither_table[16] = { -4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2 };
 
@@ -229,14 +231,31 @@ float4 main(float4 pos : SV_Position, nointerpolation uint unit : TEXCOORD0) : S
 
     int3 c = col.rgb;
     int u = 0, v = 0;
+    float2 uvf = float2(0.0, 0.0);
+    if (op == OP_RECT && (flags & F_SOFT_SHADOW)) {
+        float2 rel = (float2(P) + 0.5) / float(N) - float2(ua.xy);
+        float2 sz = max(float2(uvr.x, uvr.y), float2(1.0, 1.0));
+        float2 mid = sz * float2(0.484, 0.469);
+        float cover = 1.0 - smoothstep(0.6, 1.0, length((rel - mid) / (sz * float2(0.42, 0.40))));
+        if (cover <= 0.0) {
+            discard;
+        }
+        int3 sh = int3(int(floor(cover * 153.0 + 0.5)), int(floor(cover * 153.0 + 0.5)), int(floor(cover * 153.0 + 0.5)));
+        if (flags & F_HW_BLEND) {
+            return out8(sh, set_mask);
+        }
+        int3 res8 = int3(blend(abr, bg8.r, sh.r, 255), blend(abr, bg8.g, sh.g, 255), blend(abr, bg8.b, sh.b, 255));
+        return out8(res8, set_mask);
+    }
     if (op == OP_TRIANGLE && (flags & F_PRECISE)) {
         // Sub-pixel vertices (above scale 1 only): the float planes at the integer path's sample point, rounded to the
         // nearest as it rounds, kept in the vertices' ranges.
         float2 s = (float2(P) + 0.5) / float(N) - 0.5 - sp[0].xy;
         float q = sp[1].x + sp[1].y * s.x + sp[1].z * s.y;
         if (kind.w != 0) {
-            u = clamp(int(floor((sp[2].x + sp[2].y * s.x + sp[2].z * s.y) / q + 0.5)), uvr.x, uvr.y);
-            v = clamp(int(floor((sp[3].x + sp[3].y * s.x + sp[3].z * s.y) / q + 0.5)), uvr.z, uvr.w);
+            uvf = float2(sp[2].x + sp[2].y * s.x + sp[2].z * s.y, sp[3].x + sp[3].y * s.x + sp[3].z * s.y) / q;
+            u = clamp(int(floor(uvf.x + 0.5)), uvr.x, uvr.y);
+            v = clamp(int(floor(uvf.y + 0.5)), uvr.z, uvr.w);
         }
         if (flags & F_GOURAUD) {
             float3 cf = float3(sp[4].x + sp[4].y * s.x + sp[4].z * s.y, sp[5].x + sp[5].y * s.x + sp[5].z * s.y,
@@ -305,6 +324,48 @@ float4 main(float4 pos : SV_Position, nointerpolation uint unit : TEXCOORD0) : S
             tc = (t8 * 31 + 127) / 255;
             t8 = hires ? t8 : tc << 3;
             stp = a8 < 192;
+        } else if ((flags & F_SMOOTH_3D) && hires) {
+            float2 fp = clamp(uvf, float2(uvr.x, uvr.z), float2(uvr.y, uvr.w));
+            int2 i0 = int2(floor(fp));
+            float2 fr = fp - float2(i0);
+            int u0 = clamp(i0.x, uvr.x, uvr.y), u1 = clamp(i0.x + 1, uvr.x, uvr.y);
+            int v0 = clamp(i0.y, uvr.z, uvr.w), v1 = clamp(i0.y + 1, uvr.z, uvr.w);
+            uint t00 = texel((u0 & win.x) | win.y, (v0 & win.z) | win.w);
+            uint t10 = texel((u1 & win.x) | win.y, (v0 & win.z) | win.w);
+            uint t01 = texel((u0 & win.x) | win.y, (v1 & win.z) | win.w);
+            uint t11 = texel((u1 & win.x) | win.y, (v1 & win.z) | win.w);
+            float4 b4 = float4((1.0 - fr.x) * (1.0 - fr.y), fr.x * (1.0 - fr.y),
+                               (1.0 - fr.x) * fr.y, fr.x * fr.y);
+            float4 w4 = b4 * float4(t00 != 0u ? 1.0 : 0.0, t10 != 0u ? 1.0 : 0.0,
+                                    t01 != 0u ? 1.0 : 0.0, t11 != 0u ? 1.0 : 0.0);
+            float wsum = w4.x + w4.y + w4.z + w4.w;
+            if (wsum < 0.5) {
+                discard;
+            }
+            uint tn = fr.x >= 0.5 ? (fr.y >= 0.5 ? t11 : t10) : (fr.y >= 0.5 ? t01 : t00);
+            if (tn == 0u) {
+                float bw = -1.0;
+                if (w4.x > bw) { bw = w4.x; tn = t00; }
+                if (w4.y > bw) { bw = w4.y; tn = t10; }
+                if (w4.z > bw) { bw = w4.z; tn = t01; }
+                if (w4.w > bw) { tn = t11; }
+            }
+            stp = (tn & 0x8000u) != 0;
+            uint sbit = tn & 0x8000u;
+            float4 ms = w4 * float4((t00 & 0x8000u) == sbit ? 1.0 : 0.0, (t10 & 0x8000u) == sbit ? 1.0 : 0.0,
+                                    (t01 & 0x8000u) == sbit ? 1.0 : 0.0, (t11 & 0x8000u) == sbit ? 1.0 : 0.0);
+            float msum = ms.x + ms.y + ms.z + ms.w;
+            if (msum > 0.0) {
+                w4 = ms;
+                wsum = msum;
+            }
+            float3 c00 = float3(int(t00 & 31u), int((t00 >> 5) & 31u), int((t00 >> 10) & 31u));
+            float3 c10 = float3(int(t10 & 31u), int((t10 >> 5) & 31u), int((t10 >> 10) & 31u));
+            float3 c01 = float3(int(t01 & 31u), int((t01 >> 5) & 31u), int((t01 >> 10) & 31u));
+            float3 c11 = float3(int(t11 & 31u), int((t11 >> 5) & 31u), int((t11 >> 10) & 31u));
+            float3 avg5 = (c00 * w4.x + c10 * w4.y + c01 * w4.z + c11 * w4.w) / wsum;
+            t8 = int3(floor(avg5 * 8.0 + 0.5));
+            tc = int3(floor(avg5 + 0.5));
         } else {
             uint t = texel((u & win.x) | win.y, (v & win.z) | win.w);
             if (t == 0) {

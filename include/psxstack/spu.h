@@ -31,5 +31,6 @@ void spu_cd_input(const int16_t *samples, int frames);
  * address in bytes, data/halfwords the block). NULL: none. */
 typedef void (*SpuWriteHook)(uint32_t offset, uint16_t value, const uint16_t *dma, uint32_t halfwords);
 void spu_set_write_hook(SpuWriteHook hook);
+void spu_set_limiter(int on);
 
 #endif /* PORT_SPU_H */

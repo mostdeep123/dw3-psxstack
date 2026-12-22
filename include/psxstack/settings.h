@@ -30,9 +30,15 @@ typedef struct PortSettings {
     int internal_scale; /* video.internal_scale, 1..8 (default 1): the hardware renderer's resolution, x 1024x512 */
     int subpixel;    /* video.subpixel: 0 "off", 1 "on" (default), 2 "perspective": the GTE's sub-pixel positions above
                       * internal scale 1 (2: textured perspective-correct too) */
+    int depth_buffer; /* video.depth_buffer (default 1): 3D depth buffer above internal scale 1 */
+    int soft_shadows; /* video.soft_shadows (default 0): smooth elliptical field shadows */
+    int smooth_3d;    /* video.smooth_3d (default 0): bilinear filtering on 3D polygons only */
     int filter;      /* video.filter: PORT_FILTER_* (default 0, "none"): the hardware renderer's present filter */
     int crt_scanlines, crt_mask, crt_curvature; /* video.crt: the filters' parameters, 0..100 (default 50, 30, 0) */
+    int sharpen;     /* video.sharpen: 0..10 (default 0) */
+    int brightness, gamma, saturation; /* video.brightness/gamma/saturation: -10..10 (default 0) */
     int mute;        /* audio.mute (default 0) */
+    int limiter;     /* audio.limiter (default 1): soft lookahead limiter against SPU mix clipping */
     int watchdog;    /* watchdog: seconds, 0 off (default 0: a player's game is never killed by the debugging aid) */
     char *memcard[2]; /* memcard1/2, absolute; NULL: no card (null in the file); default card1.mcd/card2.mcd */
     PortJson *root;            /* the parsed file (owns the values below) */

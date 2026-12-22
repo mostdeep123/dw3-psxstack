@@ -11,6 +11,7 @@ cbuffer Present : register(b0, space3) {
     int4 src;     // the picture's size at the internal scale (w, h); the VRAM target's size (w, h)
     int4 cut;     // the picture's corner in the VRAM (x, y, VRAM pixels), the internal scale (0: the image), its lines
     float4 param; // the filter's parameters; w: a stride for the VRAM source (0 or 1: every pixel; N: a 1x picture)
+    float4 post;  // x: sharpen (0..1), y: brightness, z: gamma exponent, w: saturation
 };
 
 // Source pixel t (clamped to the picture), 0..255 per channel.
@@ -73,6 +74,32 @@ float3 sharp_at(float2 q) {
     float3 top = lerp(fetch(int2(ax, ay)), fetch(int2(bx, ay)), fx);
     float3 bottom = lerp(fetch(int2(ax, by)), fetch(int2(bx, by)), fx);
     return lerp(top, bottom, fy);
+}
+
+float3 nearest_at(int2 p) {
+    int2 t = ((2 * p + 1) * src.xy) / (2 * dst.zw);
+    return fetch(t);
+}
+
+float3 cas_5(float3 c, float3 n, float3 s, float3 w, float3 e) {
+    float3 lo = min(c, min(min(n, s), min(w, e)));
+    float3 hi = max(c, max(max(n, s), max(w, e)));
+    float3 k = sqrt(saturate(min(lo, 1.0 - hi) / max(hi, float3(1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0)))) *
+               (-0.2 * post.x);
+    return saturate((c + (n + s + w + e) * k) / (1.0 + 4.0 * k));
+}
+
+float3 apply_grade(float3 c) {
+    if (post.w != 1.0) {
+        float l = dot(c, float3(0.299, 0.587, 0.114));
+        c = lerp(float3(l, l, l), c, post.w);
+    }
+    if (post.y != 0.0 || post.z != 1.0) {
+        float3 x = saturate(c + post.y);
+        float3 p = pow(max(x, float3(1e-6, 1e-6, 1e-6)), post.z);
+        c = float3(x.r > 0.0 ? p.r : 0.0, x.g > 0.0 ? p.g : 0.0, x.b > 0.0 ? p.b : 0.0);
+    }
+    return saturate(c);
 }
 
 // The scanlines' lines: the display's, or half of them for an interlaced picture (more than 288 lines: a TV showed the

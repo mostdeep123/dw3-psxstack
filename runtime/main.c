@@ -308,6 +308,10 @@ int main(int argc, char **argv) {
     int window = 0, scale = 2, fullscreen = 0, input_test = 0, gpu = 0, gpu_shots = 0, internal_scale = 1;
     const char *renderer = "software";
     int subpixel = 1;
+    int depth_buffer = 1;
+    int soft_shadows = 0;
+    int smooth_3d = 0;
+    int limiter = 1;
     int fill = 0;
     int fmv_autocrop = 0;
     int hide_cursor = 0;
@@ -346,11 +350,19 @@ int main(int argc, char **argv) {
         gpu = port_settings.gpu;
         internal_scale = port_settings.internal_scale;
         subpixel = port_settings.subpixel;
+        depth_buffer = port_settings.depth_buffer;
+        soft_shadows = port_settings.soft_shadows;
+        smooth_3d = port_settings.smooth_3d;
         filter.kind = port_settings.filter;
         filter.scanlines = port_settings.crt_scanlines;
         filter.mask = port_settings.crt_mask;
         filter.curvature = port_settings.crt_curvature;
+        filter.sharpen = port_settings.sharpen;
+        filter.brightness = port_settings.brightness;
+        filter.gamma = port_settings.gamma;
+        filter.saturation = port_settings.saturation;
         mute = port_settings.mute;
+        limiter = port_settings.limiter;
         port_watchdog_sec = port_settings.watchdog;
         for (i = 0; i < 2; i++) {
             memcard[i] = port_settings.memcard[i];
@@ -573,6 +585,14 @@ int main(int argc, char **argv) {
         eff.crt_scanlines = filter.scanlines;
         eff.crt_mask = filter.mask;
         eff.crt_curvature = filter.curvature;
+        eff.depth_buffer = depth_buffer;
+        eff.soft_shadows = soft_shadows;
+        eff.smooth_3d = smooth_3d;
+        eff.sharpen = filter.sharpen;
+        eff.brightness = filter.brightness;
+        eff.gamma = filter.gamma;
+        eff.saturation = filter.saturation;
+        eff.limiter = limiter;
         for (i = 0; i < 2; i++) {
             eff.memcard[i] = memcard_given[i] > 0 && memcard[i] != NULL ? port_settings_abspath(memcard[i]) : NULL;
         }
@@ -594,10 +614,14 @@ int main(int argc, char **argv) {
     port_video_set_renderer(renderer);
     port_video_set_internal_scale(internal_scale);
     port_video_set_subpixel(subpixel);
+    port_video_set_depth(depth_buffer);
+    port_video_set_soft_shadows(soft_shadows);
+    port_video_set_smooth_3d(smooth_3d);
     port_video_set_filter(&filter);
     port_video_set_fill(fill);
     port_video_set_fmv_autocrop(fmv_autocrop);
     port_video_set_hide_cursor(hide_cursor);
+    port_audio_set_limiter(limiter);
     if (window && !port_video_available()) {
         fprintf(stderr, "port: --window: this build has no window: configure with -DPSXSTACK_SDL=ON "
                         "(port/README.md \"The window\")\n");

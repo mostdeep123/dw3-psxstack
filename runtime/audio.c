@@ -65,6 +65,11 @@ static FILE *audio_wav;
 static const char *audio_wav_path;
 static unsigned long long audio_wav_bytes; /* sample bytes written */
 static int audio_wav_full;
+static int audio_limiter_on = 1;
+
+void port_audio_set_limiter(int on) {
+    audio_limiter_on = on != 0;
+}
 
 static void audio_put_le(unsigned char *p, uint32_t v, int bytes) {
     int i;
@@ -315,6 +320,7 @@ void port_audio_open(int device, const char *wav_path) {
     if (audio_rate > SPU_RATE) {
         audio_rate = SPU_RATE;
     }
+    spu_set_limiter(device && wav_path == NULL && audio_limiter_on);
     if (wav_path != NULL) {
         audio_wav_path = wav_path;
         audio_wav = fopen(wav_path, "wb");

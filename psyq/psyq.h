@@ -102,6 +102,8 @@ void psyq_gpu_display(PsyqDisplay *out);
 extern int psyq_gte_shadow_on;
 void psyq_gte_shadow_enable(int on);
 void psyq_gte_shadow_link(const void *packet);
+void psyq_gte_shadow_copy(const void *dst, const void *src, u32 word);
+int psyq_gte_precise_faces(const void *const from[4], int quad);
 typedef struct {
     long drawn, precise, ambiguous, dropped;
 } PsyqShadowStats;

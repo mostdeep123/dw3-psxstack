@@ -10,6 +10,7 @@
  * change. Every filter is continuous in its sampling position, so that a pixel centre on a tie (a boundary between
  * source pixels or lines) comes out the same on every device. */
 #ifdef PSXSTACK_SDL
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -34,6 +35,7 @@
 static struct {
     int kind;
     float param[4]; /* the shader's: scanlines, mask, curvature (0..1) */
+    float post[4];  /* sharpen (0..1), brightness, gamma exponent, saturation */
     SDL_GPUShader *frag;
     SDL_GPUGraphicsPipeline *off, *swap;
     /* smooth's first pass: its decisions per source pixel (present_smooth_edges.frag.hlsl) into an R16_UINT texture */
@@ -66,8 +68,14 @@ void render_present_release(SDL_GPUDevice *device) {
 
 int render_present_set(SDL_GPUDevice *device, SDL_GPUShader *vert, SDL_GPUTextureFormat swap_format,
                        const PortFilter *pf, char *why, size_t why_size) {
+    int post_on = pf->sharpen != 0 || pf->brightness != 0 || pf->gamma != 0 || pf->saturation != 0;
+    int eff_kind = pf->kind;
     render_present_release(device);
-    switch (pf->kind) {
+    if (eff_kind == PORT_FILTER_NONE && !post_on) {
+        return 1;
+    }
+    switch (eff_kind) {
+    case PORT_FILTER_NONE:
     case PORT_FILTER_SHARP:
         f.frag = render_shader(RENDER_SHADER(present_sharp_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
         break;
@@ -116,9 +124,13 @@ int render_present_set(SDL_GPUDevice *device, SDL_GPUShader *vert, SDL_GPUTextur
         return 0;
     }
     f.kind = pf->kind;
-    f.param[0] = (float)pf->scanlines / 100.0f;
+    f.param[0] = pf->kind == PORT_FILTER_NONE ? -1.0f : (float)pf->scanlines / 100.0f;
     f.param[1] = (float)pf->mask / 100.0f;
     f.param[2] = (float)pf->curvature / 100.0f;
+    f.post[0] = (float)SDL_clamp(pf->sharpen, 0, 10) / 10.0f;
+    f.post[1] = (float)SDL_clamp(pf->brightness, -10, 10) * 0.025f;
+    f.post[2] = powf(2.0f, -(float)SDL_clamp(pf->gamma, -10, 10) * 0.06f);
+    f.post[3] = 1.0f + (float)SDL_clamp(pf->saturation, -10, 10) * 0.1f;
     return 1;
 }
 
@@ -176,5 +188,6 @@ SDL_GPUGraphicsPipeline *render_present_pipeline(int swap) {
 
 void render_present_params(RenderPresentView *v) {
     memcpy(v->param, f.param, sizeof(v->param));
+    memcpy(v->post, f.post, sizeof(v->post));
 }
 #endif

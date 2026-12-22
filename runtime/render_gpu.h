@@ -32,6 +32,10 @@ int render_gpu_rasterising(void);
  * vertices at the GTE's sub-pixel positions above internal scale 1, 2 also textures them perspective-correct, 0 at
  * the PS1's whole pixels. Before render_gpu_raster_start. */
 void render_gpu_set_subpixel(int mode);
+void render_gpu_set_depth(int on);
+void render_gpu_set_soft_shadows(int on);
+void render_gpu_set_smooth_3d(int on);
+int render_gpu_soft_shadows(void);
 /* The internal scale in use (1 when not rasterising). */
 int render_gpu_scale(void);
 /* Runs the units recorded since the last call (once per vsync: the target is state, so every vsync's units run, also

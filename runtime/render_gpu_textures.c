@@ -675,6 +675,7 @@ void render_gpu_tex_event(const GpuEvent *ev) {
         return;
     }
     switch (ev->kind) {
+    case GPU_EV_OTAG:
     case GPU_EV_MESH:
         break;
     case GPU_EV_TRIANGLE: {

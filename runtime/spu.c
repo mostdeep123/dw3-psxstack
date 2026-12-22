@@ -130,6 +130,51 @@ static struct {
 } spu;
 
 static SpuWriteHook spu_hook;
+static int spu_limiter_on;
+
+#define SPU_LIM_LOOK 64
+#define SPU_LIM_CEILING 32000
+#define SPU_LIM_UNITY 65536
+static struct {
+    int32_t late[SPU_LIM_LOOK][2];
+    int32_t gain[SPU_LIM_LOOK];
+    int32_t less, hold, sum;
+    int at;
+} spu_lim;
+
+void spu_set_limiter(int on) {
+    if ((on != 0) != spu_limiter_on) {
+        spu_limiter_on = on != 0;
+        memset(&spu_lim, 0, sizeof(spu_lim));
+    }
+}
+
+static void spu_limit(int32_t *l, int32_t *r) {
+    int32_t al = *l < 0 ? -(*l) : *l;
+    int32_t ar = *r < 0 ? -(*r) : *r;
+    int32_t peak = al > ar ? al : ar;
+    int32_t less = peak > SPU_LIM_CEILING
+                       ? SPU_LIM_UNITY - (int32_t)((int64_t)SPU_LIM_CEILING * SPU_LIM_UNITY / peak)
+                       : 0;
+    if (less >= spu_lim.less) {
+        spu_lim.less = less;
+        spu_lim.hold = SPU_LIM_LOOK;
+    } else if (spu_lim.hold > 0) {
+        spu_lim.hold--;
+    } else if (spu_lim.less > 0) {
+        int32_t step = spu_lim.less / 3000 + 1;
+        spu_lim.less = spu_lim.less > step ? spu_lim.less - step : 0;
+    }
+    spu_lim.sum += spu_lim.less - spu_lim.gain[spu_lim.at];
+    spu_lim.gain[spu_lim.at] = spu_lim.less;
+    spu_lim.late[spu_lim.at][0] = *l;
+    spu_lim.late[spu_lim.at][1] = *r;
+    spu_lim.at = (spu_lim.at + 1) % SPU_LIM_LOOK;
+    *l = (int32_t)((int64_t)spu_lim.late[spu_lim.at][0] * (SPU_LIM_UNITY * SPU_LIM_LOOK - spu_lim.sum) /
+                   (SPU_LIM_UNITY * SPU_LIM_LOOK));
+    *r = (int32_t)((int64_t)spu_lim.late[spu_lim.at][1] * (SPU_LIM_UNITY * SPU_LIM_LOOK - spu_lim.sum) /
+                   (SPU_LIM_UNITY * SPU_LIM_LOOK));
+}
 
 static uint16_t spu_ram16(uint32_t addr) {
     addr &= SPU_RAM_SIZE - 2;
@@ -155,6 +200,7 @@ void spu_reset(void) {
     int v;
 
     memset(&spu, 0, sizeof(spu));
+    memset(&spu_lim, 0, sizeof(spu_lim));
     for (v = 0; v < SPU_VOICES; v++) {
         spu.voice[v].phase = SPU_RELEASE;
     }
@@ -563,14 +609,29 @@ static void spu_sample(int16_t *out) {
 
         spu_prof.t_verb += t1 - t0;
     }
-    for (ch = 0; ch < 2; ch++) {
-        int32_t s = 0;
-        if ((attr & (ATTR_ENABLE | ATTR_UNMUTE)) == (ATTR_ENABLE | ATTR_UNMUTE)) {
-            s = spu_clamp16(dry[ch]) + wet[ch];
+    if (spu_limiter_on) {
+        for (ch = 0; ch < 2; ch++) {
+            int32_t s = 0;
+            if ((attr & (ATTR_ENABLE | ATTR_UNMUTE)) == (ATTR_ENABLE | ATTR_UNMUTE)) {
+                s = dry[ch] + wet[ch];
+            }
+            s += cd[ch];
+            mix[ch] = (int32_t)(((int64_t)s * spu.mvol[ch].level) >> 15);
+            spu_volume_tick(&spu.mvol[ch], spu_reg(REG_MVOL_L + 2 * ch));
         }
-        s = spu_clamp16(s + cd[ch]);
-        mix[ch] = spu_clamp16((s * spu.mvol[ch].level) >> 15);
-        spu_volume_tick(&spu.mvol[ch], spu_reg(REG_MVOL_L + 2 * ch));
+        spu_limit(&mix[0], &mix[1]);
+        mix[0] = spu_clamp16(mix[0]);
+        mix[1] = spu_clamp16(mix[1]);
+    } else {
+        for (ch = 0; ch < 2; ch++) {
+            int32_t s = 0;
+            if ((attr & (ATTR_ENABLE | ATTR_UNMUTE)) == (ATTR_ENABLE | ATTR_UNMUTE)) {
+                s = spu_clamp16(dry[ch]) + wet[ch];
+            }
+            s = spu_clamp16(s + cd[ch]);
+            mix[ch] = spu_clamp16((s * spu.mvol[ch].level) >> 15);
+            spu_volume_tick(&spu.mvol[ch], spu_reg(REG_MVOL_L + 2 * ch));
+        }
     }
     if (out != NULL) {
         out[0] = (int16_t)mix[0];
@@ -817,4 +878,7 @@ uint64_t spu_samples(void) {
 /* A save state (savestate.h): the whole SPU (no pointers in it); the write hook is the runtime's. */
 void spu_state(PortState *s) {
     PORT_STATE_VAR(s, spu);
+    if (port_state_loading && port_state_loading(s)) {
+        memset(&spu_lim, 0, sizeof(spu_lim));
+    }
 }

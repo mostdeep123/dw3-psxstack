@@ -96,8 +96,11 @@ enum {
     F_PRECISE = 256, /* a triangle at sub-pixel positions, attributes from the float planes `sp` */
     F_REPLACED = 512, /* a texture pack's replacement (render_gpu_packs.c) is sampled instead of the VRAM */
     F_HW_BLEND = 1024, /* the semi-transparent pixels only, blended by the fixed-function blender (raster_blend) */
-    F_HW_OPAQUE = 2048 /* the opaque pixels only of a textured semi-transparent unit split for the blender */
+    F_HW_OPAQUE = 2048, /* the opaque pixels only of a textured semi-transparent unit split for the blender */
+    F_SOFT_SHADOW = 4096,
+    F_SMOOTH_3D = 8192
 };
+#define PIPE_DEPTH 5
 
 typedef struct {
     float v01[4], v2[4], rect[4], target[4];
@@ -112,7 +115,7 @@ typedef struct {
 } RasterUnit;
 
 /* An entry of the frame's list, in stream order. */
-enum { REC_DRAW, REC_UPLOAD, REC_BACKGROUND, REC_MESH };
+enum { REC_DRAW, REC_UPLOAD, REC_BACKGROUND, REC_MESH, REC_DEPTH_CLEAR };
 typedef struct {
     int kind;
     int x, y, w, h;   /* the upload's or the background copy's rectangle; the draw's scissor */
@@ -181,7 +184,10 @@ static struct {
     int pair_x0;                           /* >= 0: the drawing area's x0 the per-pair rule uses (a wide copy) */
     SDL_GPUShader *raster_vert, *raster_frag;
     SDL_GPUGraphicsPipeline *pipe_raster;
+    SDL_GPUGraphicsPipeline *pipe_raster_depth;
     SDL_GPUGraphicsPipeline *pipe_blend[4]; /* the semi-transparency modes in the fixed-function blender */
+    SDL_GPUTexture *raster_depth;
+    int depth_dirty;
     int blend;                             /* 1: semi-transparent units through pipe_blend (raster_blend) */
     SDL_GPUTexture *vram_target;           /* RGBA8 1024 scale x 512 scale: the rasteriser's VRAM */
     SDL_GPUTexture *background;            /* its copy, what units read */
@@ -222,6 +228,27 @@ static struct {
     size_t mesh_capverts;
     GpuMeshSlot mesh_slots[GPU_MESH_MAX_SLOTS];
 } r;
+
+static int gpu_depth_on = 1;
+static int gpu_soft_shadows_on = 0;
+static int gpu_smooth_3d_on = 0;
+
+void render_gpu_set_depth(int on) {
+    gpu_depth_on = on != 0;
+}
+
+void render_gpu_set_soft_shadows(int on) {
+    gpu_soft_shadows_on = on != 0;
+}
+
+void render_gpu_set_smooth_3d(int on) {
+    gpu_smooth_3d_on = on != 0;
+}
+
+int render_gpu_soft_shadows(void) {
+    return r.raster && r.scale > 1 && gpu_soft_shadows_on &&
+           !(render_present_image() && render_gpu_wide_pad() == 0);
+}
 
 /* ---- Recording ---- */
 
@@ -450,7 +477,7 @@ static void raster_blend(Record *e) {
     }
     /* Most effects' CLUTs are all semi-transparent (or all opaque): one draw, not two over the same pixels with a
      * pipeline change between them (each change costs the driver new descriptor sets). */
-    kinds = textured ? clut_kinds(&e->unit) : 2;
+    kinds = (e->unit.kind[1] & F_SOFT_SHADOW) ? 2 : (textured ? clut_kinds(&e->unit) : 2);
     if (kinds != 3) {
         if (kinds & 2) {
             e->pipe = 1 + e->unit.kind[2];
@@ -631,12 +658,23 @@ static void raster_triangle(const GpuEvent *ev) {
     }
     e = draw_add(&u, 3, sx, sy, sw, sh);
     replace(e, ev);
+    if (precise && gpu_smooth_3d_on && r.scale > 1 && ev->textured && e->replacement == NULL) {
+        e->unit.kind[1] |= F_SMOOTH_3D;
+    }
     e->geometry.v01[0] = precise ? pos[0][0] : (float)a->x;
     e->geometry.v01[1] = precise ? pos[0][1] : (float)a->y;
     e->geometry.v01[2] = precise ? pos[1][0] : (float)b->x;
     e->geometry.v01[3] = precise ? pos[1][1] : (float)b->y;
     e->geometry.v2[0] = precise ? pos[2][0] : (float)c->x;
     e->geometry.v2[1] = precise ? pos[2][1] : (float)c->y;
+    if (r.raster_depth != NULL && precise && a->z > 0 && b->z > 0 && c->z > 0 &&
+        !(e->unit.kind[1] & (F_SEMI | F_BACKGROUND | F_CHECK_MASK))) {
+        e->geometry.mode[1] = a->z;
+        e->geometry.mode[2] = b->z;
+        e->geometry.mode[3] = c->z;
+        e->pipe = PIPE_DEPTH;
+        r.depth_dirty = 1;
+    }
     raster_blend(e);
     mark_dirty(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 }
@@ -671,13 +709,21 @@ static void raster_rect(const GpuEvent *ev) {
     u.col[0] = ev->v[0].r;
     u.col[1] = ev->v[0].g;
     u.col[2] = ev->v[0].b;
-    sync_texture(ev, ev->v[0].v + (y - ev->y), ev->v[0].v + (y - ev->y) + h - 1);
+    if (ev->soft_shadow && gpu_soft_shadows_on && r.scale > 1) {
+        u.kind[1] |= F_SOFT_SHADOW;
+        u.uvr[0] = ev->w;
+        u.uvr[1] = ev->h;
+    } else {
+        sync_texture(ev, ev->v[0].v + (y - ev->y), ev->v[0].v + (y - ev->y) + h - 1);
+    }
     if (u.kind[1] & F_BACKGROUND) {
         bg_reason = (u.kind[1] & F_SEMI) ? 0 : 1;
         sync_background(x, y, w, h);
     }
     e = draw_add(&u, 6, sx, sy, sw, sh);
-    replace(e, ev);
+    if (!(u.kind[1] & F_SOFT_SHADOW)) {
+        replace(e, ev);
+    }
     rect_geometry(e, x, y, w, h);
     raster_blend(e);
     mark_dirty(x, y, w, h);
@@ -933,6 +979,10 @@ static void raster_event(const GpuEvent *ev) {
         raster_segment(ev);
         break;
     case GPU_EV_FILL:
+        if (r.raster_depth != NULL && r.depth_dirty && ev->w >= 256 && ev->h >= 200) {
+            rec_add(REC_DEPTH_CLEAR);
+            r.depth_dirty = 0;
+        }
         raster_fill(ev);
         break;
     case GPU_EV_COPY:
@@ -948,6 +998,12 @@ static void raster_event(const GpuEvent *ev) {
     case GPU_EV_MESH:
         raster_mesh(ev);
         break;
+    case GPU_EV_OTAG:
+        if (r.raster_depth != NULL && r.depth_dirty) {
+            rec_add(REC_DEPTH_CLEAR);
+            r.depth_dirty = 0;
+        }
+        return;
     }
     if (r.cols > VRAM_W) {
         render_gpu_wide_event(ev); /* its copy in the wide canvas (render_gpu_wide.c), when a display buffer has one */
@@ -1034,11 +1090,12 @@ static void render_release(void) {
     }
     if (r.device != NULL) {
         SDL_GPUTexture *textures[] = { r.target, r.image, r.overlay_tex, r.vram_target, r.background, r.mirror,
-                                       r.no_replacement, r.depth_target, r.depth_target_wide };
+                                       r.no_replacement, r.depth_target, r.depth_target_wide, r.raster_depth };
         SDL_GPUTransferBuffer *buffers[] = { r.download, r.upload, r.overlay_upload, r.staging_buf, r.vram_download,
                                              r.mesh_vbuf_upload };
         SDL_GPUGraphicsPipeline *pipes[] = { r.pipe_off, r.pipe_swap, r.pipe_vram_off, r.pipe_vram_swap,
-                                             r.pipe_overlay_off, r.pipe_overlay_swap, r.pipe_raster, r.pipe_mesh3d,
+                                             r.pipe_overlay_off, r.pipe_overlay_swap, r.pipe_raster,
+                                             r.pipe_raster_depth, r.pipe_mesh3d,
                                              r.pipe_blend[0], r.pipe_blend[1], r.pipe_blend[2], r.pipe_blend[3] };
         SDL_GPUShader *shaders[] = { r.frag, r.vert, r.frag_vram, r.overlay_frag, r.raster_vert, r.raster_frag,
                                      r.mesh_vert, r.mesh_frag };
@@ -1148,9 +1205,35 @@ static SDL_GPUGraphicsPipeline *render_overlay_pipeline(SDL_GPUShader *vert, SDL
     return SDL_CreateGPUGraphicsPipeline(r.device, &ci);
 }
 
+static SDL_GPUGraphicsPipeline *render_raster_pipeline(SDL_GPUShader *vert, SDL_GPUShader *frag, int has_depth,
+                                                       int depth_test) {
+    SDL_GPUGraphicsPipelineCreateInfo ci;
+    SDL_GPUColorTargetDescription target;
+    memset(&ci, 0, sizeof(ci));
+    memset(&target, 0, sizeof(target));
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    ci.vertex_shader = vert;
+    ci.fragment_shader = frag;
+    ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    ci.target_info.color_target_descriptions = &target;
+    ci.target_info.num_color_targets = 1;
+    if (has_depth) {
+        ci.target_info.has_depth_stencil_target = true;
+        ci.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        ci.depth_stencil_state.enable_depth_test = depth_test != 0;
+        ci.depth_stencil_state.enable_depth_write = depth_test != 0;
+        ci.depth_stencil_state.compare_op =
+            depth_test ? SDL_GPU_COMPAREOP_GREATER_OR_EQUAL : SDL_GPU_COMPAREOP_ALWAYS;
+    }
+    return SDL_CreateGPUGraphicsPipeline(r.device, &ci);
+}
+
 /* The rasteriser's pipeline for semi-transparency mode abr in the blender (raster_blend): the colour blended, the mask
  * bit in alpha written as the shader gives it. */
-static SDL_GPUGraphicsPipeline *render_blend_pipeline(SDL_GPUShader *vert, SDL_GPUShader *frag, int abr) {
+static SDL_GPUGraphicsPipeline *render_blend_pipeline(SDL_GPUShader *vert, SDL_GPUShader *frag, int abr,
+                                                      int has_depth) {
     SDL_GPUGraphicsPipelineCreateInfo ci;
     SDL_GPUColorTargetDescription target;
     memset(&ci, 0, sizeof(ci));
@@ -1170,6 +1253,13 @@ static SDL_GPUGraphicsPipeline *render_blend_pipeline(SDL_GPUShader *vert, SDL_G
     ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
     ci.target_info.color_target_descriptions = &target;
     ci.target_info.num_color_targets = 1;
+    if (has_depth) {
+        ci.target_info.has_depth_stencil_target = true;
+        ci.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        ci.depth_stencil_state.enable_depth_test = false;
+        ci.depth_stencil_state.enable_depth_write = false;
+        ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+    }
     return SDL_CreateGPUGraphicsPipeline(r.device, &ci);
 }
 
@@ -1310,38 +1400,6 @@ int render_gpu_raster_start(int scale, char *why, size_t why_size) {
         snprintf(why, why_size, "the rasteriser's shaders: %s", SDL_GetError());
         return 0;
     }
-    r.pipe_raster = render_pipeline(r.raster_vert, r.raster_frag, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    {
-        const char *b = getenv(PSXSTACK_GAME_ENV_PREFIX "_BLEND");
-        int abr;
-        r.blend = !(b != NULL && strcmp(b, "shader") == 0);
-        for (abr = 0; r.blend && abr < 4; abr++) {
-            r.pipe_blend[abr] = render_blend_pipeline(r.raster_vert, r.raster_frag, abr);
-            if (r.pipe_blend[abr] == NULL) {
-                port_log("renderer: gpu: no blend pipeline (%s); semi-transparency from background copies",
-                         SDL_GetError());
-                r.blend = 0;
-            }
-        }
-        port_log("renderer: gpu: semi-transparency %s", r.blend ? "in the blender" : "from background copies");
-    }
-    r.mirror = render_texture(SDL_GPU_TEXTUREFORMAT_R16_UINT, VRAM_W, MIRROR_H, SDL_GPU_TEXTUREUSAGE_SAMPLER);
-    r.no_replacement = render_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER);
-    {
-        SDL_GPUSamplerCreateInfo si;
-        memset(&si, 0, sizeof(si));
-        si.min_filter = si.mag_filter = SDL_GPU_FILTER_LINEAR;
-        si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
-        si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-        si.max_lod = 1000.0f;
-        r.sampler_linear = SDL_CreateGPUSampler(r.device, &si);
-    }
-    r.vram_download = render_buffer(SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, VRAM_W * VRAM_H * 4);
-    if (r.pipe_raster == NULL || r.mirror == NULL || r.vram_download == NULL || r.no_replacement == NULL ||
-        r.sampler_linear == NULL) {
-        snprintf(why, why_size, "the rasteriser's pipeline and textures: %s", SDL_GetError());
-        return 0;
-    }
     /* The target and its background copy at the scale asked for (2 x 4 bytes x 1024 x 512 per scale squared: 256 MB
      * at 8), or at the largest scale below it that the device can allocate (logged). */
     scale = SDL_clamp(scale, 1, RENDER_MAX_SCALE);
@@ -1365,6 +1423,62 @@ int render_gpu_raster_start(int scale, char *why, size_t why_size) {
     }
     if (r.vram_target == NULL) {
         snprintf(why, why_size, "the rasteriser's target: %s", SDL_GetError());
+        return 0;
+    }
+    if (gpu_depth_on && r.scale > 1) {
+        r.raster_depth = render_texture(SDL_GPU_TEXTUREFORMAT_D32_FLOAT, r.cols * r.scale, VRAM_H * r.scale,
+                                        SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+        if (r.raster_depth == NULL) {
+            port_log("renderer: gpu: no depth buffer (%s); continuing without it", SDL_GetError());
+        }
+    }
+    {
+        int has_depth = r.raster_depth != NULL;
+        r.pipe_raster = render_raster_pipeline(r.raster_vert, r.raster_frag, has_depth, 0);
+        if (has_depth) {
+            r.pipe_raster_depth = render_raster_pipeline(r.raster_vert, r.raster_frag, 1, 1);
+            if (r.pipe_raster_depth == NULL) {
+                port_log("renderer: gpu: no depth pipeline (%s); continuing without it", SDL_GetError());
+                SDL_ReleaseGPUTexture(r.device, r.raster_depth);
+                r.raster_depth = NULL;
+                if (r.pipe_raster != NULL) {
+                    SDL_ReleaseGPUGraphicsPipeline(r.device, r.pipe_raster);
+                }
+                has_depth = 0;
+                r.pipe_raster = render_raster_pipeline(r.raster_vert, r.raster_frag, 0, 0);
+            }
+        }
+        {
+            const char *b = getenv(PSXSTACK_GAME_ENV_PREFIX "_BLEND");
+            int abr;
+            r.blend = !(b != NULL && strcmp(b, "shader") == 0);
+            for (abr = 0; r.blend && abr < 4; abr++) {
+                r.pipe_blend[abr] = render_blend_pipeline(r.raster_vert, r.raster_frag, abr, has_depth);
+                if (r.pipe_blend[abr] == NULL) {
+                    port_log("renderer: gpu: no blend pipeline (%s); semi-transparency from background copies",
+                             SDL_GetError());
+                    r.blend = 0;
+                }
+            }
+            port_log("renderer: gpu: semi-transparency %s%s", r.blend ? "in the blender" : "from background copies",
+                     has_depth ? ", depth buffer on" : "");
+        }
+    }
+    r.mirror = render_texture(SDL_GPU_TEXTUREFORMAT_R16_UINT, VRAM_W, MIRROR_H, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    r.no_replacement = render_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    {
+        SDL_GPUSamplerCreateInfo si;
+        memset(&si, 0, sizeof(si));
+        si.min_filter = si.mag_filter = SDL_GPU_FILTER_LINEAR;
+        si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+        si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        si.max_lod = 1000.0f;
+        r.sampler_linear = SDL_CreateGPUSampler(r.device, &si);
+    }
+    r.vram_download = render_buffer(SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, VRAM_W * VRAM_H * 4);
+    if (r.pipe_raster == NULL || r.mirror == NULL || r.vram_download == NULL || r.no_replacement == NULL ||
+        r.sampler_linear == NULL) {
+        snprintf(why, why_size, "the rasteriser's pipeline and textures: %s", SDL_GetError());
         return 0;
     }
     if (r.scale != scale) {
@@ -1403,9 +1517,18 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
     SDL_GPURenderPass *pass = NULL;
     SDL_GPUCopyPass *copy = NULL;
     SDL_GPUTexture *bound = NULL; /* the replacement's slot */
-    int bound_linear = 0, bound_pipe = 0, scissor_set = 0;
+    int bound_linear = 0, bound_pipe = 0, scissor_set = 0, depth_clear_pending = 1, frame_has_depth = 0;
     SDL_Rect bound_scissor = { 0, 0, 0, 0 };
     size_t i;
+
+    if (r.raster_depth != NULL) {
+        for (i = 0; i < r.nrecs; i++) {
+            if (r.recs[i].kind == REC_DRAW && r.recs[i].pipe == PIPE_DEPTH) {
+                frame_has_depth = 1;
+                break;
+            }
+        }
+    }
 
     if (r.nstaging > 0) {
         void *map;
@@ -1502,6 +1625,14 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
     }
     for (i = 0; i < r.nrecs; i++) {
         const Record *e = &r.recs[i];
+        if (e->kind == REC_DEPTH_CLEAR) {
+            if (pass != NULL) {
+                SDL_EndGPURenderPass(pass);
+                pass = NULL;
+            }
+            depth_clear_pending = 1;
+            continue;
+        }
         if (e->kind == REC_DRAW) {
             SDL_Rect scissor;
             static RasterGeometry run_geometry[RUN_MAX];
@@ -1517,12 +1648,27 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
             }
             if (pass == NULL) {
                 SDL_GPUColorTargetInfo ct;
+                SDL_GPUDepthStencilTargetInfo dt;
                 SDL_GPUTextureSamplerBinding bind[3];
                 memset(&ct, 0, sizeof(ct));
                 ct.texture = r.vram_target;
                 ct.load_op = SDL_GPU_LOADOP_LOAD;
                 ct.store_op = SDL_GPU_STOREOP_STORE;
-                pass = SDL_BeginGPURenderPass(cb, &ct, 1, NULL);
+                if (r.raster_depth != NULL) {
+                    memset(&dt, 0, sizeof(dt));
+                    dt.texture = r.raster_depth;
+                    dt.clear_depth = 0.0f;
+                    dt.load_op = !frame_has_depth ? SDL_GPU_LOADOP_DONT_CARE
+                                 : depth_clear_pending ? SDL_GPU_LOADOP_CLEAR
+                                                       : SDL_GPU_LOADOP_LOAD;
+                    dt.store_op = frame_has_depth ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
+                    dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+                    dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+                    depth_clear_pending = 0;
+                    pass = SDL_BeginGPURenderPass(cb, &ct, 1, &dt);
+                } else {
+                    pass = SDL_BeginGPURenderPass(cb, &ct, 1, NULL);
+                }
                 r.st.passes++;
                 SDL_BindGPUGraphicsPipeline(pass, r.pipe_raster);
                 bound_pipe = 0;
@@ -1542,7 +1688,10 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
             }
             if (e->pipe != bound_pipe) {
                 SDL_GPUTextureSamplerBinding bind[3];
-                SDL_BindGPUGraphicsPipeline(pass, e->pipe ? r.pipe_blend[e->pipe - 1] : r.pipe_raster);
+                SDL_GPUGraphicsPipeline *p = e->pipe == PIPE_DEPTH ? r.pipe_raster_depth
+                                             : e->pipe ? r.pipe_blend[e->pipe - 1]
+                                                       : r.pipe_raster;
+                SDL_BindGPUGraphicsPipeline(pass, p);
                 bind[0].texture = r.mirror;
                 bind[0].sampler = r.sampler;
                 bind[1].texture = r.background;
@@ -1712,6 +1861,7 @@ static void raster_run(SDL_GPUCommandBuffer *cb) {
     }
     r.nrecs = 0;
     r.nstaging = 0;
+    r.depth_dirty = 0;
     for (i = 0; i < GPU_MESH_MAX_SLOTS; i++) {
         GpuMeshSlot *ms = &r.mesh_slots[i];
         if (ms->consumed) {

@@ -112,6 +112,10 @@ int port_video_screenshot_add(const char *spec); /* "FRAME:PATH"; 0 when malform
 int port_video_set_renderer(const char *name);
 void port_video_set_internal_scale(int scale); /* --internal-scale / video.internal_scale: the rasteriser's, 1..8 */
 void port_video_set_subpixel(int mode);        /* --subpixel / video.subpixel: 0 off, 1 on, 2 perspective */
+void port_video_set_depth(int on);             /* video.depth_buffer: 3D depth buffer above internal scale 1 */
+void port_video_set_soft_shadows(int on);      /* video.soft_shadows: smooth elliptical field shadows */
+void port_video_set_smooth_3d(int on);         /* video.smooth_3d: bilinear filtering on 3D polygons only */
+int port_video_soft_shadows(void);
 /* The present's filter (`--filter NAME[:KEY=V,...]`, video.filter and video.crt; video_filter.c): the hardware
  * renderer draws the picture into the window through it (render_gpu_present.c); the software renderer shows the
  * picture unfiltered and says so once. PORT_FILTER_NONE (the default) is the integer nearest mapping, the picture pixel
@@ -119,12 +123,16 @@ void port_video_set_subpixel(int mode);        /* --subpixel / video.subpixel: 0
  * `crt`. `smooth` filters the 1x software image whatever the internal scale. */
 enum { PORT_FILTER_NONE, PORT_FILTER_SHARP, PORT_FILTER_SCANLINES, PORT_FILTER_CRT, PORT_FILTER_SMOOTH, PORT_FILTER_COUNT };
 typedef struct PortFilter {
-    int kind;      /* PORT_FILTER_* */
-    int scanlines; /* the lines' strength, 0..100 (default 50) */
-    int mask;      /* the aperture grille's strength, 0..100 (default 30) */
-    int curvature; /* the screen's curvature, 0..100 (default 0) */
+    int kind;       /* PORT_FILTER_* */
+    int scanlines;  /* the lines' strength, 0..100 (default 50) */
+    int mask;       /* the aperture grille's strength, 0..100 (default 30) */
+    int curvature;  /* the screen's curvature, 0..100 (default 0) */
+    int sharpen;    /* CAS sharpen, 0..10 (default 0) */
+    int brightness; /* -10..10 (default 0) */
+    int gamma;      /* -10..10 (default 0) */
+    int saturation; /* -10..10 (default 0) */
 } PortFilter;
-#define PORT_FILTER_DEFAULTS { PORT_FILTER_NONE, 50, 30, 0 }
+#define PORT_FILTER_DEFAULTS { PORT_FILTER_NONE, 50, 30, 0, 0, 0, 0, 0 }
 extern const char *const port_filter_names[PORT_FILTER_COUNT];
 int port_filter_from_name(const char *name); /* PORT_FILTER_*; -1 for another name */
 /* The names for a message: "\"none\" or \"sharp\"" (quoted) or "none or sharp". */
@@ -199,6 +207,7 @@ void port_audio_pause(int paused); /* the device paused (the pump's pause); noth
 /* The device muted (fast-forward): its queue cleared, then the samples rendered but not queued; unmuted, the queue
  * starts again from its target. The WAV and the SPU never change. */
 void port_audio_set_mute(int mute);
+void port_audio_set_limiter(int on);
 void port_audio_resync(void);
 
 /* ---- mods.c: the built-in mods (docs/LAUNCHER.md "Mod manifest", "Mod runtime") ----

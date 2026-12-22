@@ -49,7 +49,7 @@ float3 cell_at(int2 q, int2 k) {
 float4 main(float4 pos : SV_Position) : SV_Target0 {
     int2 p = int2(pos.xy) - dst.xy;
     if (shrinking()) {
-        return float4(box(p) / 255.0, 1.0);
+        return float4(apply_grade(box(p) / 255.0), 1.0);
     }
     // bilinear between the cells (sharp bilinear, with the cells as the picture's pixels)
     int2 k = max(dst.zw / src.xy, int2(1, 1));
@@ -58,5 +58,5 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
     float2 f = s - float2(a);
     float3 top = lerp(cell_at(a, k), cell_at(a + int2(1, 0), k), f.x);
     float3 bottom = lerp(cell_at(a + int2(0, 1), k), cell_at(a + int2(1, 1), k), f.x);
-    return float4(floor(lerp(top, bottom, f.y) + 0.5) / 255.0, 1.0);
+    return float4(apply_grade(floor(lerp(top, bottom, f.y) + 0.5) / 255.0), 1.0);
 }
