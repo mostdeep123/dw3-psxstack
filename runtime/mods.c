@@ -41,6 +41,7 @@ static struct {
     int wanted;             /* the mod's own bindings (or the test pattern) ask for it */
     int requested;          /* a game mod asks for it (port_fast_forward_request: skip_dialogues' fast_forward_waits) */
     int active;             /* applied */
+    int locked;             /* multiplayer requires the nominal game pace */
     long base_pace;         /* the pace when it is off */
     long test_on, test_off; /* <PREFIX>_PORT_FAST_FORWARD */
     long long t0;           /* port_clock_ns at the start */
@@ -91,14 +92,20 @@ static const PortModOption fl_options[] = {
     { .id = "speed", .type = PORT_MOD_ENUM, .def = "\"4x\"", .values = fl_speeds, .applies = "live" },
 };
 static int fl_applied = 1; /* the multiple applied (port_disc_fast_loading); 1: none */
+static int fl_multiplayer_transition_boost;
 
 static void fl_frame(struct PortMod *mod) {
-    int multiple = fl_multiples[(int)mod->values[FL_SPEED].number];
+    int speed = (int)mod->values[FL_SPEED].number;
+    int multiple = ff.locked ? (fl_multiplayer_transition_boost ? 4 : 1) :
+                   (mod->enabled ? fl_multiples[speed] : 1);
     if (multiple != fl_applied) {
+        const char *label = ff.locked ?
+                            (fl_multiplayer_transition_boost ? "4x (multiplayer map transition)" :
+                             "normal (multiplayer lock)") :
+                            (mod->enabled ? fl_speeds[speed] : "normal");
         fl_applied = multiple;
         port_disc_fast_loading(multiple);
-        port_log("fast loading: the CD's data reads %s at frame %ld", fl_speeds[(int)mod->values[FL_SPEED].number],
-                 port_frames);
+        port_log("fast loading: the CD's data reads %s at frame %ld", label, port_frames);
     }
 }
 
@@ -315,8 +322,8 @@ static void mods_status(void) {
 /* Fast-forward on or off: the mod's bindings, or skip_dialogues' request (with fast_forward's speed and mute). */
 static void ff_apply(void) {
     const PortMod *f = &ff_mod;
-    int wanted = f->enabled && ff.wanted;
-    int on = wanted || ff.requested != 0;
+    int wanted = !ff.locked && f->enabled && ff.wanted;
+    int on = !ff.locked && (wanted || ff.requested != 0);
     int mult = ff.requested >= 2 ? 0 : ff_multiples[(int)f->values[FF_SPEED].number];
     long target = on ? (mult > 0 ? port_rate * mult : 0) : ff.base_pace;
     if (on == ff.active && (!on || port_pace_get() == target)) {
@@ -330,6 +337,24 @@ static void ff_apply(void) {
     port_audio_set_mute(on && (ff.requested >= 2 || f->values[FF_MUTE].number != 0));
     port_log("fast-forward: %s at frame %ld, %.3f s (pace %ld)%s", on ? "on" : "off", port_frames, ff_seconds(),
              port_pace_get(), ff.requested && !wanted ? " (a cutscene's waits)" : "");
+}
+
+void port_multiplayer_speed_lock(int locked) {
+    int value = locked != 0;
+    if (ff.locked == value) return;
+    ff.locked = value;
+    if (!value) fl_multiplayer_transition_boost = 0;
+    port_log("multiplayer: speed lock %s at frame %ld", value ? "on" : "off", port_frames);
+    fl_frame(&fl_mod);
+    ff_apply();
+}
+
+void port_multiplayer_loading_boost(int enabled) {
+    int value = enabled != 0 && ff.locked;
+    if (fl_multiplayer_transition_boost == value) return;
+    fl_multiplayer_transition_boost = value;
+    port_log("multiplayer: transition loading boost %s", value ? "on (4x CD reads)" : "off");
+    fl_frame(&fl_mod);
 }
 
 void port_mods_frame(void) {

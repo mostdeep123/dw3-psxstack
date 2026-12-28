@@ -88,6 +88,10 @@ void port_pace_set(long fps);
 /* mods.c: a game mod asks for fast-forward (skip_dialogues' fast_forward_waits while a cutscene runs): 0 off, 1 on with
  * fast_forward's speed and mute, 2 unlimited and muted whatever the mod's options (a game's own loads). */
 void port_fast_forward_request(int on);
+/* Keep fast-forward and fast-loading at normal rates for a matched session; unlock both when it ends. */
+void port_multiplayer_speed_lock(int locked);
+/* While locked, temporarily use 4x CD data reads for paired map transitions. */
+void port_multiplayer_loading_boost(int enabled);
 /* video.c: widescreen (GAME_CONTRACT.md "4. The adapter units", the mods; render_gpu_wide.c). A game mod that widens
  * some scenes calls port_video_widescreen_enable from its start (before the window opens: with the GPU renderer a new
  * window opens 16:9 and the rasteriser keeps a wide canvas) and port_video_widescreen every vsync: on while the
